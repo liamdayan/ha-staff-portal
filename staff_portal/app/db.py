@@ -1183,6 +1183,14 @@ class Database:
                      and (roles is None or d[what] in roles) and (keep is None or keep(d[what]))),
                     None)
 
+    def card_departments(self, member: dict, ordered: list[dict] | None = None) -> list[dict]:
+        """Every one of this person's departments with a key card template, in the Staff tab's
+        order (hidden ones give nothing). Their key card opens what all of these open together
+        (wristbands.combine_access), not just the first's."""
+        mine = set(department_list(member.get("department_ids")))
+        return [d for d in (self.departments() if ordered is None else ordered)
+                if d["id"] in mine and not d["hidden"] and d["card_access"] is not None]
+
     def department_clock_ins(self) -> dict[int, int]:
         """{department ID: its clock-in rule} for the departments that set one (1 or 0) and
         aren't hidden, in the Staff tab's order."""

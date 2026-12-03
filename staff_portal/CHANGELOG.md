@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.37
+
+**Make key card gives the most someone's departments allow**
+- Someone in several departments with a key card used to get only the first department's doors.
+  Their card now opens every door any of those departments opens (a wider one wins: Every door,
+  or a whole building over its floors), lasts as long as the longest of them, and opens deadbolted
+  doors if any of them does.
+- The Staff tab's **Make key card** line shows the combined card and every department it comes
+  from, and Activity lists them. A damaged key card in any of their departments stops the card
+  until its doors are chosen again, instead of making one with less than it should.
+
 ## 0.12.36
 
 **Layout: drag pages from one group to another**

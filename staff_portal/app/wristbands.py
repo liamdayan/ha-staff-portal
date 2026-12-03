@@ -801,6 +801,27 @@ def _plan_overnight(request, perm, doors, settings, now, tz) -> Plan:
                    doors_field="room_ids", date_field="checkout")
 
 
+def combine_access(templates: list[list]) -> list[dict]:
+    """Several key card templates (staff card "access" lists) as one: everything any of them
+    opens. "All doors" opens everything, so it's all that's left; otherwise each building, floor
+    and door goes in once (first seen first), and a floor whose whole building is in goes. A
+    door already opened by a building or floor is dropped when the card is planned (plan()
+    knows where each door is). Entries aren't checked here: plan() checks every one."""
+    entries = [e for t in templates if isinstance(t, list) for e in t if isinstance(e, dict)]
+    if any(e.get("level") == "all" for e in entries):
+        return [{"level": "all"}]
+    buildings = {e.get("building") for e in entries if e.get("level") == "building"}
+    combined, seen = [], set()
+    for e in entries:
+        level = e.get("level")
+        key = (level, e.get("building"), e.get("floor"), e.get("door"))
+        if key in seen or (level == "floor" and e.get("building") in buildings):
+            continue
+        seen.add(key)
+        combined.append(e)
+    return combined
+
+
 def _staff_records(request: _Request, perm: dict, doors: dict[int, _Door]) -> list[Record]:
     levels = set(_levels(perm))
     access = request.access

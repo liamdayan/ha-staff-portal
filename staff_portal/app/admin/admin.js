@@ -1192,7 +1192,7 @@
             : "Not on any shared phone yet"),
           own ? h("div", { class: "meta" }, `Own changes to their role: ${own}`) : null,
           departmentLine(m),
-          wristbandsOn() ? keyCardLine(m, departmentById(m.card_department)) : null,
+          wristbandsOn() ? keyCardLine(m) : null,
           clockRule(m)),
         h("div", { class: "staff-selects" },
           h("label", { class: "inline-select" }, "Role", roleSelect))),
@@ -1479,11 +1479,15 @@
   const pickedDepartments = (box) => [...box.querySelectorAll("input:checked")].map((i) => Number(i.value));
 
   // Their key cards and the one Make key card would make, in a line.
-  function keyCardLine(m, dept) {
+  // Make key card gives what all of their departments' key card templates open together
+  // (m.key_card, from the server), lasting as long as the longest of them.
+  function keyCardLine(m) {
     const n = m.key_cards || 0;
     const cards = n ? h("button", { type: "button", class: "linkish", onclick: () => showKeyCardsFor(m) },
       `${plural(n, "active key card")}`) : "No active key card";
-    const template = dept ? `Make key card: ${accessSummary(dept.card_access)}, ${plural(dept.card_days, "day")} (${dept.name})`
+    const card = m.key_card;
+    const from = (card?.departments || []).map((id) => departmentById(id)?.name).filter(Boolean).join(" + ");
+    const template = card ? `Make key card: ${accessSummary(card.access)}, ${plural(card.days, "day")} (${from})`
       : departmentsOf(m).length ? "none of their departments has a key card set"
       : "no department, so no key card to make";
     return h("div", { class: "meta" }, cards, ` \u00b7 ${template}`);
@@ -5935,12 +5939,11 @@
     loadKeyCards(true);
   }
 
-  // Make key card (Staff tab): the key card of the first of their departments that has one, on
-  // an encoder the admin picks.
+  // Make key card (Staff tab): everything their departments' key card templates open together,
+  // on an encoder the admin picks.
   async function makeKeyCard(m) {
-    const dept = departmentById(m.card_department);
     if (!departmentsOf(m).length) throw new Error(`Choose ${m.name}'s department first: their key card comes from it.`);
-    if (!dept) {
+    if (!m.key_card) {
       throw new Error(`None of ${m.name}'s departments has a key card set. Edit one under Departments to choose its doors.`);
     }
     const ask = async (current) => {
@@ -5968,7 +5971,8 @@
       job = await postCardJob(`api/staff/${m.id}/keycard`, { mode });
     }
     if (!job) return false;
-    const final = await showJob(job, `Key card for ${m.name} · ${dept.name}`);
+    const from = m.key_card.departments.map((id) => departmentById(id)?.name).filter(Boolean).join(" + ");
+    const final = await showJob(job, `Key card for ${m.name}${from ? ` \u00b7 ${from}` : ""}`);
     await afterCardJob();
     if (final.status === "done" && mode === "replace") {
       toast("Done. Have them tap the new card on each door once: that cancels the old card there.");

@@ -3957,13 +3957,31 @@ def clock_in_view(m: dict, rules: dict) -> dict:
             "clock": connecteam.status(m["connecteam_user_id"]) if needs_clock_in(m, rules) else None}
 
 
+def key_card_template(member: dict, ordered: list[dict] | None = None) -> dict | None:
+    """The key card Make key card gives this person, from every one of their departments with a
+    key card template (None: none has one): {departments: those, access: what they open
+    together, days: the longest of theirs, lockout: whether any lets it be locked out remotely,
+    damaged: the names of any whose template is damaged}."""
+    depts = db.card_departments(member, ordered)
+    if not depts:
+        return None
+    return {"departments": depts,
+            "access": wristbands.combine_access([d["card_access"] for d in depts]),
+            "days": max(d["card_days"] for d in depts),
+            "lockout": any(d["card_lockout"] for d in depts),
+            "damaged": [d["name"] for d in depts if not d["card_access"]]}
+
+
 def gives_view(m: dict, ordered: list[dict]) -> dict:
-    """Which of a person's departments gives them their role (when it's the role they have) and
-    their key card (None: none does), for the Staff tab."""
+    """Which of a person's departments gives them their role (when it's the role they have), and
+    the key card Make key card would give them (None: none of their departments has one), for
+    the Staff tab."""
     role = db.giving_department(m, "role_id", ordered)
-    card = db.giving_department(m, "card_access", ordered)
+    card = key_card_template(m, ordered)
     return {"role_department": role["id"] if role and role["role_id"] == m["role_id"] else None,
-            "card_department": card and card["id"]}
+            "card_department": card and card["departments"][0]["id"],
+            "key_card": card and {"departments": [d["id"] for d in card["departments"]],
+                                  "access": card["access"], "days": card["days"]}}
 
 
 async def admin_state(request: web.Request):
@@ -7131,8 +7149,8 @@ def access_from_records(records: list) -> list[dict]:
 
 
 async def admin_make_key_card(request: web.Request):
-    """Make key card (Staff tab): a staff card for this person from their department's template
-    (the first of their departments that has one).
+    """Make key card (Staff tab): a staff card for this person opening everything their
+    departments' key card templates open together (key_card_template).
     mode: "replace" (their current card is revoked, and the new one carries its cancellation)
     or "add"; asked for when they already have an active key card."""
     member = db.staff(int(request.match_info["id"]))
@@ -7145,13 +7163,18 @@ async def admin_make_key_card(request: web.Request):
         return bad_request(ARCHIVED_HOLDER.format(name=member["name"]))
     if member["status"] == "disabled":
         return bad_request(f"{member['name']} is turned off. Turn them on first.")
-    dept = db.giving_department(member, "card_access")
-    if not dept:
+    template = key_card_template(member)
+    if not template:
         return bad_request(f"Give {member['name']} a department with a key card template first "
                            "(Staff tab, Departments).")
-    if not dept["card_access"]:
-        return bad_request(f"The {dept['name']} key card template is damaged. Choose its doors "
-                           "again.")
+    if template["damaged"]:
+        # Leaving it out would make a card with less than they should have, without saying so.
+        return bad_request(f"The {template['damaged'][0]} key card template is damaged. Choose its "
+                           "doors again.")
+    depts = template["departments"]
+    dept = depts[0]   # recorded as the card's department
+    from_where = (f"{dept['name']} key card" if len(depts) == 1
+                  else f"Key card ({', '.join(d['name'] for d in depts)})")
     mode = data.get("mode")
     current = db.key_cards("active", holder_staff_id=member["id"], limit=10)
     zone = await wristband_zone()
@@ -7160,8 +7183,8 @@ async def admin_make_key_card(request: web.Request):
                            "another card?", 409, needs_choice=True,
                            current=[key_card_view(c, zone) for c in current])
     old = current[0] if current and mode == "replace" else None
-    plan, zone = await dashboard_plan(member["name"], dept["card_access"], dept["card_days"],
-                                      dept["card_lockout"], f"{dept['name']} key card")
+    plan, zone = await dashboard_plan(member["name"], template["access"], template["days"],
+                                      template["lockout"], from_where)
     if (db.staff(member["id"]) or {"status": "archived"})["status"] == "archived":
         # Archived while the card was being planned (nothing is awaited from here on).
         return bad_request(ARCHIVED_HOLDER.format(name=member["name"]), 409)
@@ -7175,6 +7198,7 @@ async def admin_make_key_card(request: web.Request):
         cancel_until=old and old["expires_at"])
     db.log(admin_name(request), f"Made a key card for {member['name']}",
            detail=f"{plan.summary} · until {plan.expires_label}"
+                  + (f" · from {', '.join(d['name'] for d in depts)}" if len(depts) > 1 else "")
                   + (f" · replaces card {old['card_number']}" if old else ""))
     return web.json_response({"job": job_view(db.wb_job(job_id), zone)})
 

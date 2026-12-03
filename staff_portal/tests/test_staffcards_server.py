@@ -370,6 +370,44 @@ def card_id(p: Portal, number: str) -> int:
     return next(c["id"] for c in p.db.key_cards("all") if c["card_number"] == number)
 
 
+def test_a_key_card_combines_every_department_template(tmp_path):
+    """Someone in several departments gets every door any of their templates opens, for the
+    longest time any gives; lockout is on if any template allows it."""
+    async def scenario():
+        async with Simulator() as sim, FakeTTHotel([tt_lock(d) for d in DOORS]):
+            p = Portal(tmp_path, encoder_url=f"ws://127.0.0.1:{sim._runner.addresses[0][1]}")
+            tthotel_account(p)
+            house = department(p, "Housekeeping", card_access=FLOOR_ONE, card_days=10,
+                               card_lockout=0)
+            spa = department(p, "Spa", card_access=POOL, card_days=30, card_lockout=1)
+            plain = department(p, "Kitchen")
+            p.db.update_staff(p.cy, department_ids=[plain, house, spa])
+            async with p:
+                status, state = await p.admin_call("GET", "/api/state")
+                row = next(m for m in state["staff"] if m["id"] == p.cy)
+                assert row["card_department"] == house
+                assert row["key_card"]["departments"] == [house, spa]
+                assert row["key_card"]["days"] == 30
+                assert row["key_card"]["access"] == FLOOR_ONE + POOL
+                started = time.time()
+                job, _ = await make_card(p, sim, f"/api/staff/{p.cy}/keycard")
+                record = p.db.wb_job(job["id"])
+                assert record["department_id"] == house and record["allow_lockout"] == 1
+                assert sorted(r["level"] for r in record["records"]) == ["door", "floor"]
+                assert record["expires_at"] - started > 29 * 86400
+                assert any("from Housekeeping, Spa" in (e.get("detail") or "")
+                           for e in p.db.activity(limit=20))
+
+                # A damaged template anywhere refuses the card rather than leave doors out.
+                p.db.conn.execute("UPDATE departments SET card_access = 'not json' WHERE id = ?",
+                                  (spa,))
+                p.db.conn.commit()
+                status, reply = await p.admin_call("POST", f"/api/staff/{p.cy}/keycard",
+                                                   {"mode": "add"})
+                assert status == 400 and "Spa" in reply["error"]
+    run(scenario())
+
+
 def test_key_cards_made_from_the_staff_tab(tmp_path):
     async def scenario():
         async with Simulator() as sim, FakeTTHotel([tt_lock(d) for d in DOORS]):

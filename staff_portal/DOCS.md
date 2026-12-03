@@ -1042,11 +1042,12 @@ Maintenance…). Each one has:
   doors that are deadbolted from inside.
 
 **Someone in several departments** is in all of them: they show under each one on the Staff tab,
-and every one counts for reports and tasks. Their role, key card and clock-in rule each come from
-the first department in the list that sets it; one that leaves it alone is skipped. So an "All
-users group" department with **Leave their role as it is** never gets in the way of Front Desk's
-role. Drag departments to change the order. Their own role and clock-in setting, changed by hand,
-still win.
+and every one counts for reports and tasks. Their role and clock-in rule each come from the first
+department in the list that sets it; one that leaves it alone is skipped. So an "All users group"
+department with **Leave their role as it is** never gets in the way of Front Desk's role. Drag
+departments to change the order. Their own role and clock-in setting, changed by hand, still win.
+Their key card is different: it gets the most any of their departments gives (see [Make key
+card](#make-key-card)).
 
 Each department's row says how many people are in it, where they come from (**Connecteam:**
 and the smart group, or **Added by hand**) and what it sets, for example **Role: Front Desk ·
@@ -1072,8 +1073,21 @@ are in **Activity**, and hidden departments stay hidden in backups and migration
 
 ### Make key card
 
-Every person's card on the Staff tab says what **Make key card** would make for them, from the
-first of their departments that has a key card. Click it, have a blank card (or a card to reuse) ready at the encoder, and the
+Every person's card on the Staff tab says what **Make key card** would make for them, and which
+departments it comes from. Someone in several departments with a key card gets one card with the
+most they're allowed:
+
+- It opens every door any of those departments' key cards opens. A wider one wins: **Every door**
+  from one department means every door, and a whole building covers the floors in it.
+- It lasts as long as the longest of them (Housekeeping's 10 days and Spa's 30 make 30).
+- It opens doors deadbolted from inside if any of them does.
+
+A department without a key card set adds nothing, and a hidden one gives nothing. If one of their
+departments' key cards is damaged, no card is made until you choose its doors again, so a card is
+never made with less than it should have without saying so. The card is listed under the first of
+those departments, and Activity says which departments it came from.
+
+Click **Make key card**, have a blank card (or a card to reuse) ready at the encoder, and the
 dashboard walks you through it like the staff app: place the card, wait, take it off, with **Try
 again** and **Stop** if it doesn't work. The card is recorded as made by you (your Home Assistant
 name), from the dashboard, for that person.

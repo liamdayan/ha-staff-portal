@@ -1,8 +1,9 @@
 """People in several departments, and hidden departments.
 
 A person is in every department whose Connecteam smart group they're in (or the ones picked by
-hand). Their role, key card and clock-in rule each come from the first of their departments, in
-the Staff tab's order, that sets it; their own, set by hand, still wins. Every department counts
+hand). Their role and clock-in rule each come from the first of their departments, in the Staff
+tab's order, that sets it; their own, set by hand, still wins. Their key card opens everything
+every one of their departments' templates opens. Every department counts
 for reports and tasks. A department that follows a smart group is hidden rather than deleted: it
 gives nothing, is offered nowhere and is never made again. Connecteam's groups for everyone ("All
 users group", "All admins group") are made hidden, and an older install hides its own once.
@@ -21,6 +22,7 @@ from test_tasks import Tasks
 from test_wristbands_server import Portal, fake_area_layout, fake_states, run
 
 import main  # noqa: E402
+import wristbands  # noqa: E402
 import transfer  # noqa: E402
 from db import BUILT_IN_GROUPS, Database, department_list  # noqa: E402
 
@@ -192,6 +194,18 @@ def test_make_key_card_uses_the_first_department_with_one(tmp_path):
             holder = main.staff_named("Cy")
             assert (p.db.giving_department(holder, "card_access") or {}).get("id") == house
     run(scenario())
+
+
+def test_key_card_templates_combine_to_the_widest():
+    lodge = {"level": "building", "building": 1}
+    first = {"level": "floor", "building": 1, "floor": 1}
+    other = {"level": "floor", "building": 2, "floor": 1}
+    pool = {"level": "door", "door": 900}
+    # Every door from every template, each once; a floor in a building already given goes.
+    assert wristbands.combine_access([[first, pool], [lodge, pool], [other]]) == [pool, lodge, other]
+    assert wristbands.combine_access([[pool], [{"level": "all"}]]) == [{"level": "all"}]
+    assert wristbands.combine_access([[], None, ["junk", pool]]) == [pool]
+    assert wristbands.combine_access([]) == []
 
 
 # ---------------------------------------------------------------- reports and tasks
