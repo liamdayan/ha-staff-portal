@@ -47,11 +47,11 @@ DAY_DOORS = [900, 901]          # Pool Gate, Spa Door
 OVERNIGHT_DOORS = [900]
 FRONT_DESK = {"types": ["day_pass", "overnight"], "staff_levels": [], "doors": {"all": True},
               "edit_doors": False, "edit_end_time": False, "max_nights": 3, "max_staff_days": 0,
-              "see_all_cards": False}
+              "see_all_cards": False, "key_cards": False}
 MANAGER = {"types": ["day_pass", "overnight", "staff"],
            "staff_levels": ["door", "floor", "building", "all"], "doors": {"all": True},
            "edit_doors": True, "edit_end_time": False, "max_nights": 0, "max_staff_days": 30,
-           "see_all_cards": True}
+           "see_all_cards": True, "key_cards": False}
 DOORS = [
     {"lock_id": 101, "name": "Room 101", "alias": "", "mac": "C540E09C8C01", "building_number": 1,
      "building_name": "Lodge", "floor_number": 1, "floor_name": "First", "battery": 90,

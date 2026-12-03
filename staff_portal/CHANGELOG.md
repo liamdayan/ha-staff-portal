@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.38
+
+**Make and manage key cards from the staff app**
+- New wristband permission on the Roles tab: **Make and manage key cards (Staff cards in the
+  staff app)**. With it, **Wristbands** in the staff app has **Staff cards**, with two tabs:
+  - **Make a key card:** pick a person and their key card is made from their departments'
+    key cards (the Staff tab's), on that computer's encoder. Replace or add when they already
+    have one.
+  - **Key cards:** every staff key card, made anywhere, newest first. Revoke a card in hand,
+    report one lost, then write a notice card, make a replacement, tick doors off, or lock it
+    out remotely.
+- The plain staff card form is still there, under **Make a custom staff card instead**.
+- Everything on the Staff tab works as before.
+- A replacement for a lost card now also opens what all of the person's departments open
+  together, like Make key card.
+
 ## 0.12.37
 
 **Make key card gives the most someone's departments allow**

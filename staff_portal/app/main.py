@@ -31,6 +31,7 @@ import secrets
 import signal
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -710,6 +711,12 @@ def person_wristbands(member: dict) -> dict:
     return (role and role["wristbands"]) or no_access()
 
 
+def uses_wristbands(perms: dict | None) -> bool:
+    """Whether a wristband permission opens Wristbands at all: some kind of card to make, or key
+    cards (Staff cards)."""
+    return bool(perms and (perms.get("types") or perms.get("key_cards")))
+
+
 def wristband_permissions(device: dict, member: dict | None) -> dict:
     """What the person signed in on this device may make now (wristbands.NO_ACCESS: nothing).
     Nothing unless Wristbands is turned on, the device has a card encoder, and someone signed
@@ -1263,7 +1270,7 @@ async def api_entities(request: web.Request):
     entities.sort(key=lambda e: (e["group_rank"], e["area"].lower(), e["name"].lower()))
     can_reorder = db.settings().get("allow_phone_reorder") == "1"
     order = db.phone_order(order_owner(device, member)) if can_reorder else None
-    offer_wristbands = bool(wristband_permissions(device, member)["types"])
+    offer_wristbands = uses_wristbands(wristband_permissions(device, member))
     phone_layout = visible_layout(layout_data, allowed, layout, pages_for(device, member, layout_data))
     if phone_layout:
         phone_layout = apply_phone_order(phone_layout, order)
@@ -1522,7 +1529,7 @@ async def wristband_caller(request: web.Request, change: bool = False,
         device, member = authenticate(request)
     perms = wristband_permissions(device, member)
     address = encoder_address(device, rescan=False)
-    if not perms["types"] or not address:
+    if not uses_wristbands(perms) or not address:
         if change:
             db.log(actor_name(device, member), "Blocked: wristbands", role=role_label(device, member),
                    ok=False, ip=client_ip(request))
@@ -1680,7 +1687,7 @@ async def api_wristbands(request: web.Request):
     if zone is None:
         return web.json_response({"enabled": False, "reason": NO_TIME_ZONE, "encoder": status,
                                   "encoder_local": local, "types": {}, "doors": [],
-                                  "see_all_cards": perms["see_all_cards"]})
+                                  "see_all_cards": perms["see_all_cards"], "key_cards": False})
     options = wristbands.options(perms, wristband_doors(), db.settings(), time.time(), zone)
     return web.json_response({**options, "encoder": status, "encoder_local": local})
 
@@ -1746,7 +1753,7 @@ def may_revoke_made(card: dict | None, perms: dict) -> bool:
     if card is None:
         return bool(perms["see_all_cards"])   # so a missing card is a 404, not a 403
     if card["card_type"] == "staff":
-        return bool(perms["see_all_cards"])
+        return bool(perms["see_all_cards"] or perms.get("key_cards"))
     return card["card_type"] in perms["types"]
 
 
@@ -1780,6 +1787,113 @@ async def api_revoke_card(request: web.Request):
     noun = "key " if card["card_type"] == "staff" else ""
     db.log(actor, f"Started revoking {noun}{card_label(card)}", role=role, ip=ip)
     return web.json_response({"job": job_view(db.wb_job(job_id), await wristband_zone())})
+
+
+# ---- key cards in the staff app (Staff cards): for people whose wristband access includes
+# key cards. The same as the Staff tab's Make key card and Key cards list (make_key_card,
+# key_card_action), on this computer's own encoder.
+
+NO_KEY_CARDS = "You don't have access to key cards. Ask a manager if you need it."
+
+
+async def key_card_caller(request: web.Request, change: bool = False,
+                          limit: bool = True) -> tuple[dict, dict, dict]:
+    """wristband_caller, for someone who may make and manage key cards."""
+    device, member, perms = await wristband_caller(request, change=change, limit=limit)
+    if not perms.get("key_cards"):
+        if change:
+            db.log(actor_name(device, member), "Blocked: key cards",
+                   role=role_label(device, member), ok=False, ip=client_ip(request))
+        raise json_error(web.HTTPForbidden, NO_KEY_CARDS, key_cards=False)
+    return device, member, perms
+
+
+def key_card_offer(member: dict, ordered: list[dict], names: dict[int, str], now: float,
+                   zone: ZoneInfo, doors: dict, settings: dict) -> dict:
+    """What Make key card would make for this person, as Staff cards lists them: "card" (what
+    it opens, until when, from which departments) or "why" there's none."""
+    template = key_card_template(member, ordered)
+    card, why = None, None
+    if not template:
+        why = ("None of their departments has a key card set"
+               if any(i in names for i in member["department_ids"])
+               else "No department, so no key card to make")
+    elif template["damaged"]:
+        why = (f"The {template['damaged'][0]} key card template is damaged. Ask a manager to "
+               "choose its doors again.")
+    else:
+        try:
+            plan = key_card_plan(member["name"], template["access"], template["days"], now,
+                                 zone, doors, settings)
+            card = {"summary": plan.summary, "expires_label": plan.expires_label,
+                    "days": template["days"], "lockout": bool(template["lockout"]),
+                    "departments": [d["name"] for d in template["departments"]]}
+        except PlanError as err:
+            why = err.message
+    return {"id": member["id"], "name": member["name"],
+            "departments": [names[i] for i in member["department_ids"] if i in names],
+            "card": card, "why": why}
+
+
+async def api_key_card_people(request: web.Request):
+    """Staff cards: everyone a key card can be made for, with what it would open."""
+    device, member, perms = await key_card_caller(request)
+    zone = await wristband_zone()
+    if zone is None:
+        raise json_error(web.HTTPServiceUnavailable, NO_TIME_ZONE)
+    ordered = db.departments()
+    names = {d["id"]: d["name"] for d in ordered if not d["hidden"]}
+    counts = db.active_key_card_counts()
+    now, doors, settings = time.time(), wristband_doors(), db.settings()
+    people = [{**key_card_offer(m, ordered, names, now, zone, doors, settings),
+               "key_cards": counts.get(m["id"], 0)}
+              for m in db.staff_list() if m["status"] == "active"]
+    return web.json_response({"people": people})
+
+
+async def api_make_key_card(request: web.Request):
+    """Make key card, from Staff cards: {"staff_id", "mode"} (mode as make_key_card's)."""
+    device, member, perms = await key_card_caller(request, change=True)
+    data = await read_json(request)
+    try:
+        holder = db.staff(int(data.get("staff_id")))
+    except (TypeError, ValueError, OverflowError):
+        holder = None
+    if not holder:
+        raise json_error(web.HTTPNotFound, "That person wasn't found.")
+    response = await make_key_card(holder, data.get("mode"), staff_desk(request, device, member))
+    if response.status == 200 and db.settings().get("ha_logbook") == "1":
+        background(ha.logbook("Wristbands", f"Made a key card for {holder['name']} by "
+                                            f"{member['name']} ({device['name']}) via Staff Portal"),
+                   "write logbook entry")
+    return response
+
+
+async def api_key_cards(request: web.Request):
+    await key_card_caller(request)
+    return web.json_response(await key_card_listing(request))
+
+
+async def api_key_card(request: web.Request):
+    # A lost card's screen checks on a remote lock-out every few seconds: not counted.
+    await key_card_caller(request, limit=False)
+    return web.json_response({"card": key_card_view(key_card_or_404(request),
+                                                    await wristband_zone(), doors=True),
+                              "remote": remote_state()})
+
+
+async def api_key_card_action(request: web.Request):
+    device, member, perms = await key_card_caller(request, change=True)
+    card = key_card_or_404(request)
+    await read_options(request)
+    return await key_card_action(card, request.match_info["action"],
+                                 staff_desk(request, device, member))
+
+
+async def api_key_card_lockout(request: web.Request):
+    device, member, perms = await key_card_caller(request, change=True)
+    return await tick_lockout(request, key_card_or_404(request),
+                              staff_desk(request, device, member))
 
 
 async def api_wristband_job(request: web.Request):
@@ -2126,7 +2240,7 @@ def wristbands_note(device: dict) -> str | None:
                 "in. Edit it and choose Role-based, or Shared.")
     if not role_based(device):
         role = db.role(device["role_id"]) if device.get("role_id") else None
-        if not role or not (role["wristbands"] or {}).get("types"):
+        if not role or not uses_wristbands(role["wristbands"]):
             return ("Wristbands won't show here: it's Shared, and its role can't make any "
                     "wristbands (Roles tab).")
     link = encoder_link(device)
@@ -3034,7 +3148,7 @@ def link_refusal(device_id: int, session: str, staff_id: int) -> str | None:
     if (not is_shared(device) or staff_off(member) or member["status"] != "active"
             or not db.staff_allowed_on(member["id"], device)):
         return "signed_out"   # the app is asked for a PIN again too
-    if encoder_mode(device) != "local" or not wristband_permissions(device, member)["types"]:
+    if encoder_mode(device) != "local" or not uses_wristbands(wristband_permissions(device, member)):
         return "not_allowed"
     return None
 
@@ -3838,6 +3952,14 @@ def staff_app() -> web.Application:
     app.router.add_get("/api/wristbands/lookup", api_lookup)
     app.router.add_post(r"/api/wristbands/cards/{id:\d{1,12}}/revoke", api_revoke_card)
     app.router.add_post("/api/wristbands/lookup/revoke", api_lookup_revoke)
+    app.router.add_get("/api/wristbands/keycards", api_key_cards)
+    app.router.add_get("/api/wristbands/keycards/people", api_key_card_people)
+    app.router.add_post("/api/wristbands/keycards/make", api_make_key_card)
+    app.router.add_get(r"/api/wristbands/keycards/{id:\d{1,12}}", api_key_card)
+    app.router.add_post(r"/api/wristbands/keycards/{id:\d{1,12}}/{action:revoke|lost|notice|replace|lockout}",
+                        api_key_card_action)
+    app.router.add_patch(r"/api/wristbands/keycards/{id:\d{1,12}}/lockouts/{lock_id:\d{1,16}}",
+                         api_key_card_lockout)
     app.router.add_post("/api/encoder/ticket", api_encoder_ticket)
     app.router.add_get("/api/encoder/link", api_encoder_link)
     app.router.add_get("/api/reports", api_reports)
@@ -6918,7 +7040,8 @@ async def admin_new_door_address(request: web.Request):
 KEY_CARD_PAGE = 100
 DASHBOARD_CARD_PERMS = {"types": ["staff"], "staff_levels": list(wristbands.LEVELS),
                         "doors": {"all": True}, "edit_doors": True, "edit_end_time": False,
-                        "max_nights": 0, "max_staff_days": 0, "see_all_cards": True}
+                        "max_nights": 0, "max_staff_days": 0, "see_all_cards": True,
+                        "key_cards": True}
 REMOTE_TRIES = 3              # a door whose gateway is busy is tried this often at most...
 REMOTE_RETRY_SECONDS = 300    # ...this far apart, so a busy gateway never gets a storm of calls
 REMOTE_PACE_SECONDS = 6       # doors one at a time, at most ~10 a minute: 20 of TT Hotel's 30
@@ -7072,26 +7195,30 @@ def card_label(card: dict) -> str:
     return f"card {card['card_number']} ({card['holder_name'] or card['name']})"
 
 
-async def admin_key_cards(request: web.Request):
-    """The Key cards list: filter by state, search by name or number, newest first."""
+async def key_card_listing(request: web.Request) -> dict:
+    """The Key cards list (the dashboard's and the staff app's): filter by state, search by name
+    or number, newest first."""
     state = request.query.get("state", "active")
     if state not in KEY_CARD_FILTERS:
-        return bad_request("Choose Active, Expired, Revoked, Lost or All.")
+        raise json_error(web.HTTPBadRequest, "Choose Active, Expired, Revoked, Lost or All.")
     before, holder = request.query.get("before", ""), request.query.get("holder", "")
     if not re.fullmatch(r"(\d{1,12})?", before) or not re.fullmatch(r"(\d{1,12})?", holder):
-        return bad_request("invalid value")
+        raise json_error(web.HTTPBadRequest, "invalid value")
     cards = db.key_cards(state, request.query.get("q", "")[:60], KEY_CARD_PAGE,
                          int(before) if before else None, int(holder) if holder else None)
     zone = await wristband_zone()
     door_rows = db.wb_doors()
     used = db.cards_last_used([c["id"] for c in cards])
-    return web.json_response({"cards": [key_card_view(c, zone, c["state"] == "lost", door_rows,
-                                                      used) for c in cards],
-                              "more": len(cards) == KEY_CARD_PAGE,
-                              "totals": db.key_card_totals(),
-                              "encoders": [{k: e[k] for k in ("device_id", "name", "status")}
-                                           for e in dashboard_encoders()],
-                              "remote": remote_state()})
+    return {"cards": [key_card_view(c, zone, c["state"] == "lost", door_rows, used)
+                      for c in cards],
+            "more": len(cards) == KEY_CARD_PAGE, "totals": db.key_card_totals(),
+            "remote": remote_state()}
+
+
+async def admin_key_cards(request: web.Request):
+    listing = await key_card_listing(request)
+    return web.json_response({**listing, "encoders": [
+        {k: e[k] for k in ("device_id", "name", "status")} for e in dashboard_encoders()]})
 
 
 async def admin_key_card(request: web.Request):
@@ -7100,36 +7227,88 @@ async def admin_key_card(request: web.Request):
 
 
 async def dashboard_plan(name: str, access: list, days: int, lockout: bool, field_name: str):
-    """A staff card plan for the dashboard (every door is in scope, as for an admin), or raise
-    the error to show."""
+    """A staff card plan for a key card (every door is in scope, as for an admin: the doors come
+    from the Staff tab's key card templates), or raise the error to show."""
     zone = await wristband_zone()
     if zone is None:
         raise json_error(web.HTTPServiceUnavailable, NO_TIME_ZONE)
-    expires_on = (wristbands.local_today(time.time(), zone) + timedelta(days=days)).isoformat()
-    request = {"type": "staff", "name": name, "count": 1, "access": access,
-               "expires_on": expires_on}
     try:
-        plan = wristbands.plan(request, DASHBOARD_CARD_PERMS, wristband_doors(), db.settings(),
-                               time.time(), zone)
+        plan = key_card_plan(name, access, days, time.time(), zone)
     except PlanError as err:
         raise json_error(web.HTTPBadRequest, f"{field_name}: {err.message}"
                          if field_name else err.message) from None
     return dataclasses.replace(plan, allow_lockout=bool(lockout)), zone
 
 
+def key_card_plan(name: str, access: list, days: int, now: float, zone: ZoneInfo,
+                  doors: dict | None = None, settings: dict | None = None) -> wristbands.Plan:
+    """wristbands.plan for a key card lasting `days` from today; raises PlanError."""
+    expires_on = (wristbands.local_today(now, zone) + timedelta(days=days)).isoformat()
+    request = {"type": "staff", "name": name, "count": 1, "access": access,
+               "expires_on": expires_on}
+    return wristbands.plan(request, DASHBOARD_CARD_PERMS,
+                           wristband_doors() if doors is None else doors,
+                           db.settings() if settings is None else settings, now, zone)
+
+
+@dataclasses.dataclass
+class CardDesk:
+    """Who is making or managing key cards, and on which encoder: an admin on the dashboard
+    (dashboard_desk: any computer's encoder, as chosen) or someone at a front-desk computer in
+    the staff app (staff_desk: that computer's own). Key cards from either are made from the
+    same department templates, with every door in scope."""
+    actor: str
+    staff_id: int | None          # who started the job, in the staff app (None: the dashboard)
+    role: str | None
+    ip: str | None
+    source: str                   # "dashboard" or "staff_app"
+    encoder: Callable[[], dict]   # the encoder to use now (like a device row), or raise why not
+    log_ip: str | None = None
+
+    def log(self, action: str, detail: str | None = None, ok: bool = True) -> None:
+        db.log(self.actor, action, role=self.role, detail=detail, ok=ok, ip=self.log_ip)
+
+    def start(self, device: dict, **job) -> int:
+        """Record a card job and hand it to the encoder. Returns its ID."""
+        job_id = db.add_wb_job(staff_id=self.staff_id, device_id=device["id"], actor=self.actor,
+                               role=self.role, ip=self.ip, encoder_url=device["encoder_url"],
+                               source=self.source, **job)
+        try:
+            start_job(db.wb_job(job_id), device)
+        except ValueError as err:   # the runner can't write what was planned: a bug
+            log.warning("Card job %s couldn't be started: %s", job_id, err)
+            db.cancel_wb_job(job_id, STOPPED_UNEXPECTEDLY)
+            raise json_error(web.HTTPInternalServerError,
+                             "That card job couldn't be started. Try again.") from None
+        return job_id
+
+
+def dashboard_desk(request: web.Request, data: dict) -> CardDesk:
+    return CardDesk(actor=admin_name(request), staff_id=None, role=None, ip=request.remote,
+                    source="dashboard", encoder=lambda: chosen_encoder(data, request))
+
+
+def staff_desk(request: web.Request, device: dict, member: dict) -> CardDesk:
+    """Key cards from the staff app: on this computer's own encoder (wristband_caller's device),
+    by the person signed in."""
+    def encoder() -> dict:
+        # Asked for just before the job is handed over (nothing is awaited from there), so
+        # nobody turned off meanwhile starts one, and two can't both find the encoder free.
+        if staff_off(db.staff(member["id"])):   # as authenticate() answers it
+            pin_sessions.pop(request.headers.get("X-Session", ""), None)
+            raise json_error(web.HTTPForbidden, "pin_required")
+        if encoder_busy(device["encoder_url"]):
+            raise json_error(web.HTTPConflict, ENCODER_BUSY)
+        return device
+    ip = client_ip(request)
+    return CardDesk(actor=actor_name(device, member), staff_id=member["id"],
+                    role=role_label(device, member), ip=ip, source="staff_app", encoder=encoder,
+                    log_ip=ip)
+
+
 def start_dashboard_job(request: web.Request, device: dict, **job) -> int:
     """Record a card job from the dashboard and hand it to the encoder. Returns its ID."""
-    job_id = db.add_wb_job(staff_id=None, device_id=device["id"], actor=admin_name(request),
-                           role=None, ip=request.remote, encoder_url=device["encoder_url"],
-                           source="dashboard", **job)
-    try:
-        start_job(db.wb_job(job_id), device)
-    except ValueError as err:   # the runner can't write what was planned: a bug
-        log.warning("Card job %s couldn't be started: %s", job_id, err)
-        db.cancel_wb_job(job_id, STOPPED_UNEXPECTEDLY)
-        raise json_error(web.HTTPInternalServerError,
-                         "That card job couldn't be started. Try again.") from None
-    return job_id
+    return dashboard_desk(request, {}).start(device, **job)
 
 
 def access_from_records(records: list) -> list[dict]:
@@ -7148,15 +7327,11 @@ def access_from_records(records: list) -> list[dict]:
     return access
 
 
-async def admin_make_key_card(request: web.Request):
-    """Make key card (Staff tab): a staff card for this person opening everything their
-    departments' key card templates open together (key_card_template).
-    mode: "replace" (their current card is revoked, and the new one carries its cancellation)
-    or "add"; asked for when they already have an active key card."""
-    member = db.staff(int(request.match_info["id"]))
-    if not member:
-        raise web.HTTPNotFound()
-    data = await read_options(request)
+async def make_key_card(member: dict, mode, desk: CardDesk) -> web.Response:
+    """Make key card (the Staff tab, or Staff cards in the staff app): a staff card for this
+    person opening everything their departments' key card templates open together
+    (key_card_template). mode: "replace" (their current card is revoked, and the new one
+    carries its cancellation) or "add"; asked for when they already have an active key card."""
     if db.settings().get("wristbands_enabled") != "1":
         return bad_request(wristbands.TURNED_OFF)
     if member["status"] == "archived":
@@ -7175,7 +7350,6 @@ async def admin_make_key_card(request: web.Request):
     dept = depts[0]   # recorded as the card's department
     from_where = (f"{dept['name']} key card" if len(depts) == 1
                   else f"Key card ({', '.join(d['name'] for d in depts)})")
-    mode = data.get("mode")
     current = db.key_cards("active", holder_staff_id=member["id"], limit=10)
     zone = await wristband_zone()
     if current and mode not in ("replace", "add"):
@@ -7188,73 +7362,79 @@ async def admin_make_key_card(request: web.Request):
     if (db.staff(member["id"]) or {"status": "archived"})["status"] == "archived":
         # Archived while the card was being planned (nothing is awaited from here on).
         return bad_request(ARCHIVED_HOLDER.format(name=member["name"]), 409)
-    device = chosen_encoder(data, request)
-    job_id = start_dashboard_job(
-        request, device, card_type="staff", name=plan.name, count=1,
+    device = desk.encoder()
+    job_id = desk.start(
+        device, card_type="staff", name=plan.name, count=1,
         records=[r.to_dict() for r in plan.records], summary=plan.summary,
         expires_at=plan.expires_at, allow_lockout=plan.allow_lockout,
         holder_staff_id=member["id"], department_id=dept["id"],
         target_card_id=old and old["id"], target_card=old and old["card_number"],
         cancel_until=old and old["expires_at"])
-    db.log(admin_name(request), f"Made a key card for {member['name']}",
-           detail=f"{plan.summary} · until {plan.expires_label}"
-                  + (f" · from {', '.join(d['name'] for d in depts)}" if len(depts) > 1 else "")
-                  + (f" · replaces card {old['card_number']}" if old else ""))
+    desk.log(f"Made a key card for {member['name']}",
+             detail=f"{plan.summary} · until {plan.expires_label}"
+                    + (f" · from {', '.join(d['name'] for d in depts)}" if len(depts) > 1 else "")
+                    + (f" · replaces card {old['card_number']}" if old else ""))
     return web.json_response({"job": job_view(db.wb_job(job_id), zone)})
 
 
-async def admin_key_card_action(request: web.Request):
+async def admin_make_key_card(request: web.Request):
+    member = db.staff(int(request.match_info["id"]))
+    if not member:
+        raise web.HTTPNotFound()
+    data = await read_options(request)
+    return await make_key_card(member, data.get("mode"), dashboard_desk(request, data))
+
+
+async def key_card_action(card: dict, action: str, desk: CardDesk) -> web.Response:
     """revoke (card in hand, on an encoder), lost (report it lost), notice (write a lost card
     notice), replace (a replacement card carrying its cancellation) or lockout (remote)."""
-    card = key_card_or_404(request)
-    action = request.match_info["action"]
-    data = await read_options(request)
-    who = admin_name(request)
     zone = await wristband_zone()
     expired = card["expires_at"] <= time.time()
     if action == "lost":
         if card["state"] != "active":
             return bad_request(f"This card is already {card['state']}.", 409)
-        db.set_card_state(card["id"], "lost", who)
-        db.log(who, f"Reported key {card_label(card)} lost")
+        db.set_card_state(card["id"], "lost", desk.actor)
+        desk.log(f"Reported key {card_label(card)} lost")
         return web.json_response({"card": key_card_view(db.key_card(card["id"]), zone, doors=True)})
     if action == "lockout":
-        return await remote_lockout_request(request, card, who, zone)
+        return await remote_lockout_request(card, desk, zone)
     if db.settings().get("wristbands_enabled") != "1":
         return bad_request(wristbands.TURNED_OFF)
     if action == "revoke":
         if card["state"] != "active":
             return bad_request(f"This card is already {card['state']}.", 409)
-        device = chosen_encoder(data, request)
-        job_id = start_revoke_job(card, device, actor=who, staff_id=None, role=None,
-                                  ip=request.remote, source="dashboard")
-        db.log(who, f"Started revoking key {card_label(card)}",
-               detail="Place the card on the encoder to clear it")
+        device = desk.encoder()
+        job_id = start_revoke_job(card, device, actor=desk.actor, staff_id=desk.staff_id,
+                                  role=desk.role, ip=desk.ip, source=desk.source)
+        desk.log(f"Started revoking key {card_label(card)}",
+                 detail="Place the card on the encoder to clear it")
         return web.json_response({"job": job_view(db.wb_job(job_id), zone)})
     if card["state"] != "lost":
         return bad_request("Report the card lost first.", 409)
     if action == "notice":
         if expired:
             return bad_request("This card has already expired, so it can't open any door.", 409)
-        device = chosen_encoder(data, request)
-        job_id = start_dashboard_job(
-            request, device, card_type="staff", name=card["holder_name"] or card["name"],
+        device = desk.encoder()
+        job_id = desk.start(
+            device, card_type="staff", name=card["holder_name"] or card["name"],
             count=1, records=[], summary=f"Lost card notice for card {card['card_number']}",
             expires_at=card["expires_at"], allow_lockout=False,
             holder_staff_id=card["holder_staff_id"], department_id=card["department_id"],
             kind="notice", target_card_id=card["id"], target_card=card["card_number"],
             cancel_until=card["expires_at"])
-        db.log(who, f"Started a lost card notice for {card_label(card)}")
+        desk.log(f"Started a lost card notice for {card_label(card)}")
         return web.json_response({"job": job_view(db.wb_job(job_id), zone)})
-    # replace: the holder's department template if there is one (the first of their departments
-    # with one), else what the old card opened.
+    # replace: what the holder's departments' key card templates open together, if they have
+    # any (and none is damaged), else what the old card opened.
     member = db.staff(card["holder_staff_id"]) if card["holder_staff_id"] else None
     if member and member["status"] == "archived":
         return bad_request(f"{ARCHIVED_HOLDER.format(name=member['name'])} Write a notice card "
                            "instead.", 409)
-    dept = db.giving_department(member, "card_access") if member else None
-    if dept and dept["card_access"]:
-        access, days, lockout = dept["card_access"], dept["card_days"], dept["card_lockout"]
+    template = key_card_template(member) if member else None
+    dept_id = None
+    if template and not template["damaged"]:
+        access, days, lockout = template["access"], template["days"], template["lockout"]
+        dept_id = template["departments"][0]["id"]
     else:
         access, lockout = access_from_records(card["records"]), card["allow_lockout"]
         days = max(1, int((card["expires_at"] - time.time()) // 86400)) if not expired else 30
@@ -7264,17 +7444,24 @@ async def admin_key_card_action(request: web.Request):
         # Archived while the card was being planned (nothing is awaited from here on).
         return bad_request(f"{ARCHIVED_HOLDER.format(name=member['name'])} Write a notice card "
                            "instead.", 409)
-    device = chosen_encoder(data, request)
-    job_id = start_dashboard_job(
-        request, device, card_type="staff", name=plan.name, count=1,
+    device = desk.encoder()
+    job_id = desk.start(
+        device, card_type="staff", name=plan.name, count=1,
         records=[r.to_dict() for r in plan.records], summary=plan.summary,
         expires_at=plan.expires_at, allow_lockout=plan.allow_lockout,
-        holder_staff_id=card["holder_staff_id"], department_id=dept and dept["id"],
+        holder_staff_id=card["holder_staff_id"], department_id=dept_id,
         target_card_id=card["id"], target_card=card["card_number"],
         cancel_until=card["expires_at"])
-    db.log(who, f"Made a replacement for lost key {card_label(card)}",
-           detail=f"{plan.summary} · until {plan.expires_label}")
+    desk.log(f"Made a replacement for lost key {card_label(card)}",
+             detail=f"{plan.summary} · until {plan.expires_label}")
     return web.json_response({"job": job_view(db.wb_job(job_id), zone)})
+
+
+async def admin_key_card_action(request: web.Request):
+    card = key_card_or_404(request)
+    data = await read_options(request)
+    return await key_card_action(card, request.match_info["action"],
+                                 dashboard_desk(request, data))
 
 
 def start_revoke_job(card: dict, device: dict, *, actor: str, staff_id: int | None,
@@ -7299,9 +7486,8 @@ def start_revoke_job(card: dict, device: dict, *, actor: str, staff_id: int | No
     return job_id
 
 
-async def admin_key_card_lockout(request: web.Request):
+async def tick_lockout(request: web.Request, card: dict, desk: CardDesk) -> web.Response:
     """Tick a door off (a lost card notice or replacement card was tapped on it), or undo it."""
-    card = key_card_or_404(request)
     data = await read_json(request)
     try:
         lock_id = int(request.match_info["lock_id"])
@@ -7314,13 +7500,17 @@ async def admin_key_card_lockout(request: web.Request):
         return bad_request("That door isn't on this card's lock-out list.", 404)
     done = data.get("done") in (True, 1, "1")
     db.set_lockout(card["id"], lock_id, method, "done" if done else "pending",
-                   f"Ticked off by {admin_name(request)}" if done else None)
+                   f"Ticked off by {desk.actor}" if done else None)
     door = db.wb_door(lock_id)
-    db.log(admin_name(request), f"{'Locked' if done else 'Unmarked'} key {card_label(card)} "
-                                f"{'out of' if done else 'at'} {door_name(door) if door else lock_id}",
-           detail=f"{method} card" if done else None)
+    desk.log(f"{'Locked' if done else 'Unmarked'} key {card_label(card)} "
+             f"{'out of' if done else 'at'} {door_name(door) if door else lock_id}",
+             detail=f"{method} card" if done else None)
     return web.json_response({"card": key_card_view(db.key_card(card["id"]),
                                                     await wristband_zone(), doors=True)})
+
+
+async def admin_key_card_lockout(request: web.Request):
+    return await tick_lockout(request, key_card_or_404(request), dashboard_desk(request, {}))
 
 
 # ---- remote lock-out (experimental)
@@ -7407,7 +7597,7 @@ async def remote_lockout_run(card: dict, lock_ids: list[int], actor: str) -> Non
            detail=f"{len(lock_ids) - failed} of {len(lock_ids)} gateway doors", ok=not failed)
 
 
-async def remote_lockout_request(request: web.Request, card: dict, who: str, zone) -> web.Response:
+async def remote_lockout_request(card: dict, desk: CardDesk, zone) -> web.Response:
     state = remote_state()
     if not state["ready"]:
         return bad_request(state["why"], 409)
@@ -7426,9 +7616,9 @@ async def remote_lockout_request(request: web.Request, card: dict, who: str, zon
                            "Use a lost card notice or a replacement card instead.")
     db.add_lockouts(card["id"], doors, "remote")
     remote_running.add(card["id"])
-    background(remote_lockout_run(card, doors, who), "lock a card out remotely")
-    db.log(who, f"Started remote lock-out of key {card_label(card)}",
-           detail=f"{len(doors)} gateway doors; the number is retired on them for good")
+    background(remote_lockout_run(card, doors, desk.actor), "lock a card out remotely")
+    desk.log(f"Started remote lock-out of key {card_label(card)}",
+             detail=f"{len(doors)} gateway doors; the number is retired on them for good")
     return web.json_response({"card": key_card_view(db.key_card(card["id"]), zone, doors=True)})
 
 

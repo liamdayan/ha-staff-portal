@@ -1034,3 +1034,125 @@ def test_sync_fills_in_missing_pin_lengths_once(tmp_path, monkeypatch):
             await sync(p)
             assert not any(code == "9020" for code, _ in checks)
     run(scenario())
+
+
+# ---------------------------------------------------------------- key cards in the staff app
+
+async def run_card_job(p: Portal, sim, job_id: int) -> tuple[dict, str]:
+    """Put a card on the encoder for a job already started, and wait for it."""
+    await admin_job_until(p, job_id, waiting_for(1))
+    card = sim.place_card()
+    await admin_job_until(p, job_id, lambda j: j["phase"] == "remove_card" or done(j))
+    sim.remove_card()
+    return await admin_job_until(p, job_id, done), card
+
+
+def test_key_cards_from_the_staff_app(tmp_path):
+    """Staff cards: someone whose access includes key cards makes them from each person's
+    departments, on this computer's encoder, and manages every key card as the Staff tab does."""
+    async def scenario():
+        async with Simulator() as sim, FakeTTHotel([tt_lock(d) for d in DOORS]):
+            p = Portal(tmp_path, encoder_url=f"ws://127.0.0.1:{sim._runner.addresses[0][1]}")
+            tthotel_account(p)
+            house = department(p, "Housekeeping", card_access=FLOOR_ONE, card_days=10)
+            spa = department(p, "Spa", card_access=POOL, card_days=30)
+            p.db.update_staff(p.cy, department_ids=[house, spa])
+            keys = p.role("Key cards only", {"key_cards": True})
+            p.db.update_staff(p.dee, role_id=keys)
+            async with p:
+                ana, dee = await p.sign_in(p.ana), await p.sign_in(p.dee)
+                # Ana's role makes wristbands, but not key cards.
+                status, reply = await p.call("GET", "/api/wristbands/keycards/people", ana)
+                assert status == 403 and reply["key_cards"] is False
+                status, reply = await p.call("POST", "/api/wristbands/keycards/make", ana,
+                                             {"staff_id": p.cy})
+                assert status == 403
+                assert ("Ana on Front Desk PC", "Blocked: key cards", False) in p.activity()
+                assert (await p.call("GET", "/api/wristbands/keycards", ana))[0] == 403
+
+                # Dee may only make key cards: Wristbands opens for them, with Staff cards.
+                status, options = await p.call("GET", "/api/wristbands", dee)
+                assert status == 200 and options["enabled"] and options["key_cards"] is True
+                assert not any(t["permitted"] for t in options["types"].values())
+                status, reply = await p.call("GET", "/api/wristbands/keycards/people", dee)
+                assert status == 200
+                people = {x["id"]: x for x in reply["people"]}
+                assert people[p.cy]["card"]["departments"] == ["Housekeeping", "Spa"]
+                assert people[p.cy]["card"]["days"] == 30 and people[p.cy]["key_cards"] == 0
+                assert people[p.cy]["departments"] == ["Housekeeping", "Spa"]
+                assert people[p.ana]["card"] is None and "No department" in people[p.ana]["why"]
+                # Someone else's own wristband rules can't make a card that isn't theirs to make.
+                status, reply = await p.call("POST", "/api/wristbands/jobs", dee,
+                                             staff_card(POOL, name="Cy"))
+                assert status == 403
+
+                status, reply = await p.call("POST", "/api/wristbands/keycards/make", dee,
+                                             {"staff_id": p.cy})
+                assert status == 200, reply
+                job, number = await run_card_job(p, sim, reply["job"]["id"])
+                record = p.db.wb_job(job["id"])
+                assert (record["source"], record["staff_id"], record["holder_staff_id"]) == (
+                    "staff_app", p.dee, p.cy)
+                assert record["department_id"] == house and record["actor"] == "Dee on Front Desk PC"
+                assert sorted(r["level"] for r in record["records"]) == ["door", "floor"]
+                assert ("Dee on Front Desk PC", "Made a key card for Cy", True) in p.activity()
+                assert (await p.call("GET", f"/api/wristbands/jobs/{job['id']}", dee))[0] == 200
+                status, reply = await p.call("GET", "/api/wristbands/keycards/people", dee)
+                assert next(x for x in reply["people"] if x["id"] == p.cy)["key_cards"] == 1
+                # They have one now: replace it, or add another?
+                status, reply = await p.call("POST", "/api/wristbands/keycards/make", dee,
+                                             {"staff_id": p.cy})
+                assert status == 409 and reply["needs_choice"]
+                assert (await p.call("POST", "/api/wristbands/keycards/make", dee,
+                                     {"staff_id": 99999}))[0] == 404
+
+                # The Key cards list, as the Staff tab's.
+                status, listing = await p.call("GET", "/api/wristbands/keycards?state=active", dee)
+                assert status == 200
+                assert [c["card_number"] for c in listing["cards"]] == [number]
+                assert "encoders" not in listing and listing["remote"]["ready"] is False
+                lost = card_id(p, number)
+
+                # Report it lost, write a notice card and tick a door off.
+                status, reply = await p.call("POST", f"/api/wristbands/keycards/{lost}/lost", dee)
+                assert status == 200 and reply["card"]["state"] == "lost"
+                assert {d["id"] for d in reply["card"]["doors"]} == {101, 102, 900}
+                assert ("Dee on Front Desk PC", f"Reported key card {number} (Cy) lost",
+                        True) in p.activity()
+                status, reply = await p.call("POST", f"/api/wristbands/keycards/{lost}/notice", dee)
+                assert status == 200, reply
+                job, spare = await run_card_job(p, sim, reply["job"]["id"])
+                assert job["kind"] == "notice"
+                assert [c["cardNo"] for c in sim.cards[spare]["cancels"]] == [number]
+                status, reply = await p.call("PATCH", f"/api/wristbands/keycards/{lost}/lockouts/101",
+                                             dee, {"method": "notice", "done": True})
+                assert status == 200
+                assert {lo["lock_id"]: lo["status"] for lo in reply["card"]["lockouts"]
+                        if lo["method"] == "notice"}[101] == "done"
+                status, reply = await p.call("GET", f"/api/wristbands/keycards/{lost}", dee)
+                assert status == 200 and reply["remote"]["ready"] is False
+                # Remote lock-out hasn't been tested, so it can't be used yet.
+                status, reply = await p.call("POST", f"/api/wristbands/keycards/{lost}/lockout", dee)
+                assert status == 409
+
+                # A replacement opens what Cy's departments open together.
+                status, reply = await p.call("POST", f"/api/wristbands/keycards/{lost}/replace", dee)
+                assert status == 200, reply
+                job, replacement = await run_card_job(p, sim, reply["job"]["id"])
+                new = p.db.key_card(card_id(p, replacement))
+                assert new["cancelled_card"] == number and new["holder_staff_id"] == p.cy
+                assert sorted(r["level"] for r in new["records"]) == ["door", "floor"]
+
+                # And revoke a card in hand.
+                status, reply = await p.call("POST",
+                                             f"/api/wristbands/keycards/{card_id(p, replacement)}/revoke",
+                                             dee)
+                assert status == 200 and reply["job"]["kind"] == "revoke"
+                await admin_job_until(p, reply["job"]["id"], waiting_for(1))
+                sim.place_card(replacement)
+                await admin_job_until(p, reply["job"]["id"],
+                                      lambda j: j["phase"] == "remove_card" or done(j))
+                sim.remove_card()
+                await admin_job_until(p, reply["job"]["id"], done)
+                assert p.db.key_card(card_id(p, replacement))["state"] == "revoked"
+    run(scenario())

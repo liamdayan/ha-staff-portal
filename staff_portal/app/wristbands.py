@@ -57,7 +57,7 @@ LAST_DATE = datetime.fromtimestamp(MAX_TIMESTAMP, timezone.utc).date()
 
 NO_ACCESS = {"types": [], "staff_levels": [], "doors": {"buildings": [], "floors": [], "doors": []},
              "edit_doors": False, "edit_end_time": False, "max_nights": 0, "max_staff_days": 0,
-             "see_all_cards": False}
+             "see_all_cards": False, "key_cards": False}
 
 # Used when a stored setting is missing or damaged (the same defaults as db.DEFAULT_SETTINGS).
 SETTING_DEFAULTS = {
@@ -218,7 +218,10 @@ def clean_permissions(raw) -> dict | None:
             "edit_end_time": _flag(raw, "edit_end_time"),
             "max_nights": _limit(raw, "max_nights"),
             "max_staff_days": _limit(raw, "max_staff_days"),
-            "see_all_cards": _flag(raw, "see_all_cards")}
+            "see_all_cards": _flag(raw, "see_all_cards"),
+            # Make key cards from each person's departments' key card templates (the Staff
+            # tab's), and manage every key card: revoke, report lost, lock out.
+            "key_cards": _flag(raw, "key_cards")}
 
 
 def no_access() -> dict:
@@ -995,7 +998,7 @@ def options(perm: dict | None, doors: dict, settings: dict, now: float, tz: Zone
     reason = None
     if not setting_flag(settings, "wristbands_enabled"):
         reason = TURNED_OFF
-    elif not types:
+    elif not types and not _perm_flag(perm, "key_cards"):
         reason = NOT_ALLOWED
     today = local_today(now, tz)
     edit = _perm_flag(perm, "edit_doors")
@@ -1098,4 +1101,5 @@ def options(perm: dict | None, doors: dict, settings: dict, now: float, tz: Zone
                    "building_name": d.building_label, "floor": d.floor,
                    "floor_name": d.floor_label, "kind": d.kind} for d in offered],
         "see_all_cards": _perm_flag(perm, "see_all_cards"),
+        "key_cards": reason is None and _perm_flag(perm, "key_cards"),
     }

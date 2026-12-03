@@ -1879,7 +1879,7 @@
     const areaCount = Object.keys(r.areas).length;
     const access = [`${count} device${count === 1 ? "" : "s"}`];
     if (areaCount) access.push(`${areaCount} area${areaCount === 1 ? "" : "s"}`);
-    if (wristbandsOn() && r.wristbands?.types?.length) access.push("wristbands");
+    if (wristbandsOn() && (r.wristbands?.types?.length || r.wristbands?.key_cards)) access.push("wristbands");
     const users = [];
     if (r.device_count) users.push(`${r.device_count} kiosk device${r.device_count === 1 ? "" : "s"}`);
     if (r.staff_count) users.push(`${r.staff_count} ${r.staff_count === 1 ? "person" : "people"}`);
@@ -3360,7 +3360,8 @@
   const WB_LEVELS = [["door", "Single doors"], ["floor", "Whole floors"], ["building", "Whole buildings"],
     ["all", "Every door (a master card)"]];
   const WB_NONE = { types: [], staff_levels: [], doors: { buildings: [], floors: [], doors: [] },
-    edit_doors: false, edit_end_time: false, max_nights: 0, max_staff_days: 0, see_all_cards: false };
+    edit_doors: false, edit_end_time: false, max_nights: 0, max_staff_days: 0, see_all_cards: false,
+    key_cards: false };
   const WB_MAX_LIMIT = 3650; // the add-on's most nights or staff-card days (ten years)
   const WB_JOB_PAGE = 50;    // card jobs per page, as the add-on sends them
   const WB_SHOWN_NUMBERS = 6; // card numbers listed on one row of Cards made before "+N more"
@@ -3432,13 +3433,13 @@
   // A permission in a few words: "day passes, staff cards; all doors" ("no wristbands" if none).
   function wbSummary(perm) {
     const types = WB_TYPES.filter(([t]) => perm?.types?.includes(t)).map(([, label]) => label.toLowerCase());
-    if (!types.length) return "no wristbands";
+    if (!types.length) return perm?.key_cards ? "key cards" : "no wristbands";
     const d = perm.doors || {};
     const doors = d.all === true ? ["all doors"] : [
       d.buildings?.length && plural(d.buildings.length, "building"),
       d.floors?.length && plural(d.floors.length, "floor"),
       d.doors?.length && plural(d.doors.length, "door")].filter(Boolean);
-    return `${types.join(", ")}; ${doors.length ? doors.join(", ") : "no doors"}`;
+    return `${types.join(", ")}; ${doors.length ? doors.join(", ") : "no doors"}${perm.key_cards ? "; key cards" : ""}`;
   }
 
   // TT Hotel's doors as last synced. Whatever shows them is drawn again once they arrive.
@@ -3510,7 +3511,7 @@
     const types = new Set(start.types || []);
     const levels = new Set(start.staff_levels || []);
     const flags = { edit_doors: start.edit_doors === true, edit_end_time: start.edit_end_time === true,
-      see_all_cards: start.see_all_cards === true };
+      see_all_cards: start.see_all_cards === true, key_cards: start.key_cards === true };
     const limits = { max_nights: start.max_nights || 0, max_staff_days: start.max_staff_days || 0 };
     // Sets, so unticking a building brings back the floors and doors that were ticked inside it.
     const doors = start.doors || {};
@@ -3583,12 +3584,16 @@
     const seeAll = checkRow(flags.see_all_cards, "See everyone's cards",
       "In the card log and when looking up a wristband. Otherwise only the ones they made.",
       (ev) => { flags.see_all_cards = ev.target.checked; emit(); });
+    const keyCards = checkRow(flags.key_cards, "Make and manage key cards (Staff cards in the staff app)",
+      "Make a key card for anyone, from their departments' key cards (Staff tab), and see every key card: " +
+      "revoke one, report it lost and lock it out. The doors come from the departments, not from the doors below.",
+      (ev) => { flags.key_cards = ev.target.checked; emit(); });
     const rest = h("div", { class: "wb-body" },
       h("div", { class: "wb-sub" }, "Doors they may put on cards"),
       h("label", { class: "check" }, allBox, "All doors, including ones added later"),
       treeBox, warn, editDoors, editEnd, nights, days, seeAll);
     const body = h("div", { class: "wb-body" }, h("div", { class: "wb-sub" }, "Cards they may make"),
-      typeBoxes, levelBox, rest);
+      typeBoxes, levelBox, keyCards, rest);
 
     // Default doors outside what's ticked would make every one of those cards fail, so say so.
     const warnings = () => {
@@ -3633,7 +3638,7 @@
       else {
         const v = current();
         // A role that makes no cards is stored as none at all.
-        onChange(!person && !v.types.length ? null : v);
+        onChange(!person && !v.types.length && !v.key_cards ? null : v);
       }
       sync();
     }
@@ -6291,7 +6296,7 @@
           "them. Use a notice card (or remote lock-out) instead."
           : `Make ${card.holder} a new key card that also cancels the lost one. The first ` +
           "time it's tapped on a door, that door refuses the lost card. Tick each door off once it's been tapped. " +
-          "It uses their department's key card (the first of theirs with one), or what the lost card opened."),
+          "It opens what their departments' key cards open together, or what the lost card opened."),
         h("div", { class: "lo-actions" }, h("button", { type: "button", class: "btn",
           disabled: !!card.holder_archived, onclick: () =>
           run(() => cardDialogJob(`api/keycards/${card.id}/replace`, `Replacement card for ${card.holder}`)) },

@@ -25,7 +25,8 @@ NOW = utc(2025, 10, 14, 12)   # 5:00 AM Tuesday in Los Angeles
 def perm(types=("day_pass", "overnight"), levels=(), doors=None, **changes):
     value = {"types": list(types), "staff_levels": list(levels),
              "doors": doors if doors is not None else {"all": True}, "edit_doors": False,
-             "edit_end_time": False, "max_nights": 0, "max_staff_days": 0, "see_all_cards": False}
+             "edit_end_time": False, "max_nights": 0, "max_staff_days": 0, "see_all_cards": False,
+             "key_cards": False}
     value.update(changes)
     return value
 
@@ -101,7 +102,7 @@ def test_clean_permissions_tidies_and_fills_in():
     assert clean == {"types": ["day_pass", "staff"], "staff_levels": ["door", "all"],
                      "doors": {"buildings": [1, 2], "floors": [[3, 1]], "doors": [5, 7]},
                      "edit_doors": True, "edit_end_time": False, "max_nights": 3,
-                     "max_staff_days": 0, "see_all_cards": False}
+                     "max_staff_days": 0, "see_all_cards": False, "key_cards": False}
     assert clean_permissions({"doors": {"all": True, "buildings": [1]}})["doors"] == {"all": True}
     assert clean_permissions({}) == NO_ACCESS
 
@@ -625,6 +626,7 @@ def test_options_shape():
                            "latest_label": "5:00 AM Tue, Oct 21"},
         },
         "see_all_cards": False,
+        "key_cards": False,
     }
     # Active, offered doors only, by building and floor; hidden and unlisted ones left out.
     assert [d["id"] for d in doors] == [2, 6, 1, 201, 202, 203, 301, 7, 2101, 2201, 5]

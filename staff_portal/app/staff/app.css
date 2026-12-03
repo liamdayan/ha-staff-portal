@@ -767,6 +767,26 @@ body.with-tabs .toast { bottom: calc(env(safe-area-inset-bottom) + 76px); }
 .wb .btn.working { opacity: 0.6; pointer-events: none; }   /* a Revoke on its way */
 .wb-rows .reading-row { min-height: 40px; padding: 8px 0; }
 .wb-more { display: block; margin: 4px auto 0; }
+
+/* Staff cards: make key cards from each person's departments, and the Key cards list */
+.kc-tabs { margin: 0 0 16px; }
+.kc-filter { margin: 0 0 10px; }
+.kc-filter .btn { padding: 0 4px; font-size: 13px; min-height: 36px; }
+.kc-custom { margin-top: 14px; }
+.kc .wb-log-actions .btn.primary { margin-top: 0; }
+.kc-card > .wb-note { margin-bottom: 18px; }
+.kc-doors, .kc-method-body {
+  display: grid; gap: 8px; padding: 10px; background: var(--card); box-shadow: var(--shadow); border-radius: var(--radius-sm);
+}
+.kc-door { display: grid; gap: 6px; padding: 10px; border-radius: 12px; background: var(--card-2); }
+.kc-door-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.kc-door-name { font-weight: 650; overflow-wrap: anywhere; }
+.kc-door-name small, .kc-door > small { color: var(--muted); font-size: 13px; font-weight: 500; }
+.kc-door .kc-tick { background: var(--card); }
+.kc-method-body p { margin: 0; }
+.kc-method-body .wb-log-actions { margin-top: 4px; }
+.kc-alert { color: var(--alert); font-weight: 600; }
+.kc-door > small.kc-alert { color: var(--alert); }
 @media (max-width: 420px) {
   .wb-log-side { flex-direction: column; align-items: flex-end; gap: 4px; }
 }

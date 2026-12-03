@@ -590,6 +590,9 @@ RFID wristbands and key cards from the staff app, on the card encoder plugged in
   badges** below).
 - **Staff cards:** a staff member's name, how many cards, what they open (every door, whole
   buildings, whole floors or single doors) and the last day they work (until 11:59 PM that day).
+  For people whose role includes **Make and manage key cards**, **Staff cards** opens a screen
+  with two tabs instead (see [Key cards in the staff app](#key-cards-in-the-staff-app)), and
+  this form is under **Make a custom staff card instead**.
 - **Look up a wristband:** put it on the encoder to see what's on it first (its card number,
   which doors it opens and until when), then our record of it: who it was made for and by whom,
   its state and where it was last used. A card with nothing on it says **This card has no doors
@@ -601,7 +604,7 @@ RFID wristbands and key cards from the staff app, on the card encoder plugged in
   - **Revoke** (with the card in hand) clears a card so it opens nothing and can be given out
     again. Day passes, overnight wristbands and contractor badges in someone's card log (their
     own, or everyone's with **See everyone's cards**) can be revoked if they may make that kind.
-    Staff cards need **See everyone's cards**.
+    Staff cards need **See everyone's cards** (or **Make and manage key cards**).
 
 Every card has a named maker: it's recorded under the person signed in, so wristbands are only
 offered on shared or role-based computers where each person signs in with their own PIN.
@@ -714,8 +717,10 @@ offered on shared or role-based computers where each person signs in with their 
    doors, floors, buildings or every door), which doors they may put on cards (all doors, or
    chosen buildings, floors and doors), the longest overnight stay and staff card, whether they
    may change the doors on a day pass or overnight wristband, whether they **may change when
-   day passes stop working**, and whether they see everyone's cards in the card log and
-   look-ups. A role is warned if its doors don't cover the day-pass or overnight doors, because
+   day passes stop working**, whether they see everyone's cards in the card log and
+   look-ups, and whether they may **make and manage key cards** (see [Key cards in the staff
+   app](#key-cards-in-the-staff-app)).
+   A role is warned if its doors don't cover the day-pass or overnight doors, because
    those cards would then be refused. On a role-based computer, a person can have their own
    wristband rules (click them under their role); otherwise they get their role's.
 
@@ -1165,7 +1170,34 @@ archived says **Archived** under their name.
 
 People whose role may **see everyone's cards** can also revoke a staff card (with it in hand)
 from the card log in the staff app, which shows each staff card as Active, Expired, Revoked or
-Lost. Reporting a card lost and locking it out are done in the dashboard.
+Lost. People whose role may **make and manage key cards** can do everything on this list from the
+staff app too (see below).
+
+### Key cards in the staff app
+
+So you don't need the dashboard to make someone a key card, tick **Make and manage key cards
+(Staff cards in the staff app)** in a role's wristband permissions on the **Roles** tab (or in a
+person's own wristband rules). It works on its own or with the other kinds of card. In the staff
+app, on a computer with a card encoder, **Wristbands** then lists **Staff cards** (in place of
+the plain staff card form). It has two tabs:
+
+- **Make a key card:** everyone who's on (not turned off or archived), with what their key card
+  opens and for how long, from their departments' key cards, the same as **Make key card** on
+  the Staff tab. Search by name or department. Tap someone to see the details, then **Make key
+  card**. Someone who already has one gets **Replace their card** (the old one is revoked and the
+  new one cancels it at each door) or **Add another card**, and **See their cards**. People none
+  of whose departments has a key card are listed underneath with the reason. **Make a custom
+  staff card instead** opens the usual staff card form, for people who may make staff cards.
+- **Key cards:** the [Key cards list](#the-key-cards-list), with the same filters and search.
+  Tap a card for its details, then **Revoke (card in hand)** or **Report lost**. A lost card's
+  **Lock it out…** screen lists its doors, with **Write a notice card**, **Make a replacement
+  card**, a tick box for each door once the card has been tapped there, and remote lock-out when
+  it's been tested.
+
+Cards are made on that computer's own encoder, recorded as made by the person signed in, and
+listed in **Activity** and the Key cards list the same as cards made on the Staff tab. The doors
+come from the departments' key cards, not from the doors the role may put on other cards. Everything
+on the Staff tab still works as before.
 
 ### Lost cards
 

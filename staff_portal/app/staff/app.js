@@ -2422,6 +2422,9 @@
         screen: "home", seq: 0, timer: null, rev: 0, acting: false, lost: 0,
         options: null, optionsAt: 0, loading: false, homeKey: null,
         form: null, job: null, jobView: null, lookup: null, lookView: null, log: null,
+        // Staff cards (kc) and one key card (card); back: where Back goes from a screen
+        // opened from Staff cards ({label, go}), else the list.
+        kc: null, card: null, back: null,
       };
       wbDrawPill();
       wbShow("home", wbSpinner());
@@ -2443,6 +2446,8 @@
     clearTimeout(wb.timer);
     clearTimeout(wb.form?.timer);
     clearTimeout(wb.log?.timer);
+    clearTimeout(wb.kc?.timer);
+    clearTimeout(wb.card?.timer);
   }
 
   // Another page was opened. A form keeps what was typed for when Wristbands is opened again;
@@ -2516,10 +2521,11 @@
     else history.pushState({ wb: name }, "", "/");
   }
 
-  // Back to the list, through history when the screen has an entry so the two stay in step.
+  // Back to the list (or to Staff cards, for a screen opened from there), through history when
+  // the screen has an entry so the two stay in step.
   function wbBack() {
     if (history.state?.wb) history.back();
-    else wbLeave().then((ok) => { if (ok && wb) wbHome(); });
+    else wbLeave().then((ok) => { if (ok && wb) wbReturn(); });
   }
 
   async function wbPopped() {
@@ -2528,7 +2534,14 @@
       history.pushState({ wb: name }, "", "/");   // staying: put the entry back
       return;
     }
-    if (wb) wbHome();
+    if (wb) wbReturn();
+  }
+
+  function wbReturn() {
+    const back = wb.back;
+    wb.back = null;
+    if (back) back.go();
+    else wbHome();
   }
 
   function wbStopQuestion(job) {
@@ -3339,15 +3352,17 @@
       if (!wb.loading) wbStart(wb);
       return;
     }
-    const key = JSON.stringify([o.enabled, o.reason, o.types, o.encoder?.error, o.see_all_cards]);
+    const key = JSON.stringify([o.enabled, o.reason, o.types, o.encoder?.error, o.see_all_cards, o.key_cards]);
     if (quiet && key === wb.homeKey) return;
     wb.homeKey = key;
     wbQuiet();
-    wb.form = wb.job = wb.lookup = wb.log = null;
+    wb.form = wb.job = wb.lookup = wb.log = wb.card = wb.back = null;
     const focused = quiet ? document.activeElement?.dataset?.choice : null;
     const scrolled = window.scrollY;
 
-    const kinds = o.enabled ? Object.keys(WB_TYPES).filter((type) => wbOffered(o.types?.[type])) : [];
+    // With key cards, Staff cards takes the staff card's place (a custom card is made from there).
+    const kinds = o.enabled ? Object.keys(WB_TYPES).filter((type) => wbOffered(o.types?.[type])
+      && !(type === "staff" && o.key_cards)) : [];
     const make = kinds.map((type) => {
       const t = o.types[type];
       const sub = !t.allowed ? t.reason || "Can't be made right now."
@@ -3358,6 +3373,10 @@
       return wbChoice(type, WB_TYPES[type].title, sub, WB_TYPES[type].icon,
         t.allowed ? () => wbOpenForm(type) : null);
     });
+    if (o.enabled && o.key_cards) {
+      make.push(wbChoice("keycards", "Staff cards", "Key cards from each person's departments, and every key card made",
+        "card", () => wbOpenKeyCards()));
+    }
     wbShow("home", wbHomeHead(),
       // In This computer (USB) mode the note under the header says it (wbDrawLinkNote).
       o.encoder?.error && !wbLocalEncoder(o) ? wbEncoderNote(o.encoder.error) : null,
@@ -3389,9 +3408,9 @@
     go ? h("span", { class: "chevron", "aria-hidden": "true" }, "›") : null);
   }
 
-  function wbSubHead(title) {
+  function wbSubHead(title, back = "Wristbands") {
     return h("div", { class: "detail-head wb-head" },
-      h("button", { class: "back-btn", type: "button", onclick: () => wbBack() }, "‹ Wristbands"),
+      h("button", { class: "back-btn", type: "button", onclick: () => wbBack() }, `‹ ${back}`),
       h("div", { class: "wb-title-row" }, h("h1", null, title), h("span", { class: "wb-pill-slot" })));
   }
 
@@ -3415,7 +3434,7 @@
     };
     wb.form = f;
     wbEnter(type);
-    wbShow(type, wbSubHead(WB_TYPES[type].title), wbFormView(f));
+    wbShow(type, wbSubHead(WB_TYPES[type].title, wb.back?.label), wbFormView(f));
     wbDrawSummary(f);
     wbPreview(f);
     if (isDesk()) f.fields.name.control.focus({ preventScroll: true });
@@ -4081,7 +4100,7 @@
     v.box = h("section", { class: "wb-job" }, v.eyebrow, v.visual,
       h("div", { class: "wb-say", "aria-live": "polite" }, v.step, v.prompt), v.dots, v.meta, v.conn, v.actions);
     wbShow("job", h("div", { class: "wb-head wb-job-head" },
-      h("button", { class: "back-btn", type: "button", onclick: () => wbBack() }, "‹ Wristbands"),
+      h("button", { class: "back-btn", type: "button", onclick: () => wbBack() }, `‹ ${wb.back?.label || "Wristbands"}`),
       h("span", { class: "wb-pill-slot" })), v.box, v.results);
     v.prompt.focus({ preventScroll: true });
     wbDrawJob();
@@ -4578,7 +4597,8 @@
   // reuse), and only one this app can name. The server checks all of it again.
   function wbCanRevoke(job, card) {
     if ((job.kind || "write") !== "write" || card.status !== "written") return false;
-    const may = job.type === "staff" ? wb.options?.see_all_cards : wb.options?.types?.[job.type]?.permitted;
+    const may = job.type === "staff" ? wb.options?.see_all_cards || wb.options?.key_cards
+      : wb.options?.types?.[job.type]?.permitted;
     if (!may) return false;
     const state = wbCardState(job, card);
     return (state === "active" || state === "expired") && Number.isInteger(card.id) && !!card.card_number;
@@ -4619,6 +4639,573 @@
     toast(res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection, then try again.`
       : res.data.error || "That card couldn't be revoked. Try again.", true);
     if (res.status === 409 && state.screen === "log") wbLoadLog(false);   // its state may have changed
+  }
+
+  // ---- Staff cards: key cards made from each person's departments (the Staff tab's key card
+  // templates), and every key card made, for people whose wristband access includes key cards.
+  // The same as the dashboard's Make key card and Key cards list, on this computer's encoder.
+
+  const KC_FILTERS = [["active", "Active"], ["lost", "Lost"], ["expired", "Expired"], ["revoked", "Revoked"],
+    ["all", "All"]];
+  const KC_EMPTY = { active: "No active key cards", lost: "No lost key cards", expired: "No expired key cards",
+    revoked: "No revoked key cards", all: "No key cards made yet" };
+  const KC_PAGE = 100;        // key cards per page (the server's page size)
+  const KC_POLL_MS = 5000;    // a lost card's screen, while a remote lock-out runs
+  const KC_LOCKOUT_WORDS = { notice: "notice card", replacement: "replacement card", remote: "remotely" };
+  const KC_SOURCE = { dashboard: "dashboard", staff_app: "staff app" };
+
+  // Where Back (and Done after a card job) goes from a screen opened from Staff cards.
+  const kcBack = (tab) => ({ label: "Staff cards", go: () => wbOpenKeyCards(tab) });
+
+  // tab: "make" (a key card for someone) or "cards" (the Key cards list); the last one shown
+  // when left out.
+  function wbOpenKeyCards(tab) {
+    const kc = wb.kc = { tab: tab || wb.kc?.tab || "make", state: wb.kc?.state || "active", q: wb.kc?.q || "",
+      who: wb.kc?.who || "", people: null, peopleError: "", cards: [], more: false, loading: false, error: "",
+      open: new Set(), ask: 0, timer: null, body: h("div", { class: "kc" }), tabs: null };
+    wb.back = null;
+    wb.card = null;
+    wbEnter("keycards");
+    const tabButton = (key, label) => h("button", { type: "button", class: "btn", "data-tab": key,
+      "aria-pressed": String(kc.tab === key), onclick: () => {
+        if (kc.tab === key) return;
+        kc.tab = key;
+        kc.tabs.querySelectorAll("button").forEach((b) => {
+          b.classList.toggle("active", b.dataset.tab === key);
+          b.setAttribute("aria-pressed", String(b.dataset.tab === key));
+        });
+        kcDrawTab();
+      } }, label);
+    kc.tabs = h("div", { class: "btn-row segmented kc-tabs", role: "group", "aria-label": "Staff cards" },
+      tabButton("make", "Make a key card"), tabButton("cards", "Key cards"));
+    kc.tabs.querySelector(`[data-tab="${kc.tab}"]`).classList.add("active");
+    wbShow("keycards", wbSubHead("Staff cards"), kc.tabs, kc.body);
+    kcDrawTab();
+  }
+
+  function kcDrawTab() {
+    const kc = wb.kc;
+    clearTimeout(kc.timer);
+    kc.ask += 1;   // answers for the other tab are dropped
+    if (kc.tab === "make") return kcOpenPeople();
+    kcOpenCards();
+  }
+
+  // ---- Make a key card: everyone, with what their departments' key cards give them
+
+  function kcOpenPeople() {
+    const kc = wb.kc;
+    const o = wb.options;
+    const list = h("div", { class: "wb-log" });
+    const search = h("input", { class: "field wb-search", type: "search", autocomplete: "off", maxlength: "60",
+      placeholder: "Search by name or department", "aria-label": "Search staff", value: kc.who });
+    search.addEventListener("input", () => {
+      kc.who = search.value.trim();
+      kcDrawPeople(list);
+    });
+    const staff = o?.types?.staff;
+    fill(kc.body,
+      h("p", { class: "muted wb-sub" }, "Each person's key card opens what their departments' key cards open " +
+        "(set in Staff Access, Staff tab). Pick someone to make theirs on this encoder."),
+      search, list,
+      wbOffered(staff) ? h("button", { type: "button", class: "btn wb-more kc-custom",
+        onclick: () => {
+          if (!staff.allowed) return toast(staff.reason || "That can't be made right now.");
+          wb.back = kcBack("make");
+          wbOpenForm("staff");
+        } },
+      "Make a custom staff card instead") : null);
+    kcDrawPeople(list);
+    if (isDesk()) search.focus({ preventScroll: true });
+    if (!kc.people) kcLoadPeople(list);
+  }
+
+  async function kcLoadPeople(list) {
+    const state = wb;
+    const kc = state.kc;
+    const ask = kc.ask;
+    const res = await api("GET", "/api/wristbands/keycards/people");
+    if (wb !== state || state.kc !== kc || ask !== kc.ask) return;
+    if (res.status === 200) {
+      kc.people = Array.isArray(res.data.people) ? res.data.people : [];
+      kc.peopleError = "";
+    } else if (wbAuthError(res)) {
+      return;
+    } else if (res.status === 403 && res.data.key_cards !== false) {
+      return wbNoAccess(res.data.error);
+    } else {
+      kc.people = null;
+      kc.peopleError = res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection.`
+        : res.data.error || "The staff list couldn't be loaded.";
+    }
+    kcDrawPeople(list);
+  }
+
+  function kcDrawPeople(list) {
+    const kc = wb.kc;
+    if (kc.peopleError) return fill(list, wbNote("error", kc.peopleError));
+    if (!kc.people) return fill(list, wbSpinner());
+    const q = kc.who.toLowerCase();
+    const shown = kc.people.filter((p) => !q || p.name.toLowerCase().includes(q)
+      || p.departments.some((d) => d.toLowerCase().includes(q)));
+    // People a card can be made for first; the rest say why not.
+    const ready = shown.filter((p) => p.card);
+    const not = shown.filter((p) => !p.card);
+    fill(list,
+      ready.length ? h("section", { class: "group" }, h("h2", null, "Key cards to make"),
+        h("div", { class: "readings wb-log-list" }, ready.map(kcPersonItem))) : null,
+      not.length ? h("section", { class: "group" }, h("h2", null, "No key card set"),
+        h("div", { class: "readings wb-log-list" }, not.map(kcPersonItem))) : null,
+      !shown.length ? h("p", { class: "muted wb-empty" }, q ? `Nobody matches “${kc.who}”.` : "No staff yet.") : null);
+  }
+
+  function kcPersonItem(p) {
+    const kc = wb.kc;
+    const key = `p${p.id}`;
+    const open = kc.open.has(key);
+    const card = p.card;
+    const sub = card ? `${card.summary} · ${wbPlural(card.days, "day")}` : p.why;
+    const row = h("button", { type: "button", class: "wb-log-row", "aria-expanded": String(open), "data-person": String(p.id),
+      onclick: () => {
+        if (open) kc.open.delete(key);
+        else kc.open.add(key);
+        kcDrawPeople(row.closest(".wb-log"));
+        wb.root.querySelector(`[data-person="${p.id}"]`)?.focus({ preventScroll: true });
+      } },
+    h("span", { class: "wb-log-main" }, h("span", { class: "wb-log-name" }, p.name), h("small", null, sub)),
+    h("span", { class: "wb-log-side" }, p.key_cards
+      ? h("span", { class: "wb-badge ok" }, p.key_cards === 1 ? "Has a card" : `${p.key_cards} cards`) : null));
+    if (!open) return h("div", { class: "wb-log-item" }, row);
+    const button = (label, cls, mode) => h("button", { type: "button", class: cls,
+      onclick: (ev) => kcMake(p, mode, ev.currentTarget) }, label);
+    return h("div", { class: "wb-log-item open" }, row, h("div", { class: "wb-log-detail" },
+      wbRows([
+        ["Departments", p.departments.join(", ") || "None"],
+        ["Opens", card ? card.summary : null],
+        ["Works until", card ? card.expires_label : null],
+        ["From", card && card.departments.length ? card.departments.join(" + ") : null],
+        ["Deadbolted doors", card ? (card.lockout ? "Opens them" : "Doesn't open them") : null],
+        ["Active key cards", String(p.key_cards || 0)],
+        ["Why not", card ? null : p.why, true],
+      ], "wb-rows"),
+      card ? h("div", { class: "wb-log-actions" }, p.key_cards
+        ? [button("Replace their card", "btn primary", "replace"), button("Add another card", "btn", "add"),
+          h("button", { type: "button", class: "btn", onclick: () => kcShowCardsFor(p) }, "See their cards")]
+        : button("Make key card", "btn primary", null)) : null));
+  }
+
+  async function kcMake(p, mode, button) {
+    const state = wb;
+    if (!state || state.acting) return;
+    const question = mode === "replace"
+      ? `Replace ${p.name}'s key card?\n\nTheir current card is revoked, and the new one cancels it at each door ` +
+        "the first time it's tapped there. Have a blank card (or one to reuse) ready."
+      : mode === "add" ? `Make ${p.name} another key card?\n\nTheir current card keeps working too.`
+      : `Make ${p.name} a key card?\n\nIt opens ${p.card.summary}, until ${p.card.expires_label}. ` +
+        "Have a blank card (or one to reuse) ready.";
+    if (!window.confirm(question)) return;
+    state.acting = true;
+    button?.classList.add("working");
+    button?.setAttribute("aria-busy", "true");
+    const res = await api("POST", "/api/wristbands/keycards/make", mode ? { staff_id: p.id, mode } : { staff_id: p.id });
+    if (wb !== state) return;
+    state.acting = false;
+    button?.classList.remove("working");
+    button?.removeAttribute("aria-busy");
+    if (res.status === 200 && res.data.job) {
+      state.back = kcBack("make");
+      state.kc.people = null;   // their card count changes
+      return wbShowJob(res.data.job);
+    }
+    if (wbAuthError(res)) return;
+    toast(res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection, then try again.`
+      : res.data.error || "That key card couldn't be made. Try again.", true);
+    if (res.status === 409 && state.screen === "keycards" && state.kc.tab === "make") {
+      state.kc.people = null;   // they got a card meanwhile: Replace or Add next time
+      kcOpenPeople();
+    }
+  }
+
+  // Their active cards, on the Key cards tab.
+  function kcShowCardsFor(p) {
+    const kc = wb.kc;
+    kc.state = "active";
+    kc.q = p.name;
+    kc.tab = "cards";
+    kc.tabs.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === "cards");
+      b.setAttribute("aria-pressed", String(b.dataset.tab === "cards"));
+    });
+    kcDrawTab();
+  }
+
+  // ---- Key cards: every staff key card made, newest first
+
+  function kcOpenCards() {
+    const kc = wb.kc;
+    kc.cards = [];
+    kc.more = false;
+    kc.error = "";
+    const list = kc.list = h("div", { class: "wb-log" });
+    const moreBtn = kc.moreBtn = h("button", { type: "button", class: "btn wb-more", hidden: true,
+      onclick: () => kcLoadCards(true) }, "Show older");
+    const filter = h("div", { class: "btn-row segmented kc-filter", role: "group", "aria-label": "Show" },
+      KC_FILTERS.map(([key, label]) => h("button", { type: "button", class: kc.state === key ? "btn active" : "btn",
+        "aria-pressed": String(kc.state === key), "data-state": key, onclick: () => {
+          kc.state = key;
+          filter.querySelectorAll("button").forEach((b) => {
+            b.classList.toggle("active", b.dataset.state === key);
+            b.setAttribute("aria-pressed", String(b.dataset.state === key));
+          });
+          kcLoadCards(false);
+        } }, label)));
+    const search = h("input", { class: "field wb-search", type: "search", autocomplete: "off", maxlength: "60",
+      placeholder: "Search by name or card number", "aria-label": "Search key cards", value: kc.q });
+    const go = () => {
+      clearTimeout(kc.timer);
+      kc.q = search.value.trim();
+      kcLoadCards(false);
+    };
+    search.addEventListener("input", () => {
+      clearTimeout(kc.timer);
+      kc.timer = setTimeout(go, WB_SEARCH_MS);
+    });
+    search.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        go();
+      }
+    });
+    fill(kc.body,
+      h("p", { class: "muted wb-sub" }, "Every staff key card made, from Staff Access or at a front-desk computer, " +
+        "newest first. Revoke a card you have in hand, or report a lost one and lock it out of its doors."),
+      filter, search, list, moreBtn);
+    kcLoadCards(false);
+  }
+
+  async function kcLoadCards(older) {
+    const state = wb;
+    const kc = state?.kc;
+    if (!kc?.list) return;
+    const ask = (kc.ask += 1);
+    const params = new URLSearchParams({ state: kc.state });
+    if (kc.q) params.set("q", kc.q);
+    if (older && kc.cards.length) params.set("before", String(kc.cards[kc.cards.length - 1].id));
+    kc.loading = true;
+    kcDrawCards();
+    const res = await api("GET", `/api/wristbands/keycards?${params}`);
+    if (wb !== state || state.kc !== kc || ask !== kc.ask) return;
+    kc.loading = false;
+    if (res.status === 200) {
+      const cards = Array.isArray(res.data.cards) ? res.data.cards : [];
+      kc.cards = older ? [...kc.cards, ...cards] : cards;
+      kc.more = !!res.data.more;
+      kc.remote = res.data.remote || null;
+      kc.error = "";
+    } else if (wbAuthError(res)) {
+      return;
+    } else if (res.status === 403 && res.data.key_cards !== false) {
+      return wbNoAccess(res.data.error);
+    } else {
+      kc.error = res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection.`
+        : res.data.error || "The key cards couldn't be loaded.";
+    }
+    kcDrawCards();
+  }
+
+  function kcDrawCards() {
+    const kc = wb.kc;
+    const focused = document.activeElement?.dataset?.card;
+    kc.list.classList.toggle("updating", kc.loading && kc.cards.length > 0);
+    fill(kc.list,
+      kc.error ? wbNote("error", kc.error) : null,
+      kc.cards.length ? h("section", { class: "group" },
+        h("div", { class: "readings wb-log-list" }, kc.cards.map(kcCardItem))) : null,
+      !kc.loading && !kc.error && !kc.cards.length
+        ? h("p", { class: "muted wb-empty" }, kc.q ? `${KC_EMPTY[kc.state]} match “${kc.q}”.` : `${KC_EMPTY[kc.state]}.`)
+        : null,
+      kc.loading && !kc.cards.length ? wbSpinner() : null);
+    kc.moreBtn.hidden = !kc.more || !!kc.error;
+    kc.moreBtn.classList.toggle("working", kc.loading);
+    if (focused) kc.list.querySelector(`[data-card="${focused}"]`)?.focus();
+  }
+
+  // How locking a card out is going: "Locked out of 2 of 5 doors" (or "" if not started).
+  function kcLockoutText(card) {
+    const lockouts = card.lockouts || [];
+    const done = new Set(lockouts.filter((l) => l.status === "done").map((l) => l.lock_id));
+    const failed = lockouts.filter((l) => l.status === "failed" && !done.has(l.lock_id)).length;
+    const running = card.remote_running || lockouts.some((l) => l.method === "remote" && l.status === "pending");
+    const total = card.doors ? card.doors.length : new Set(lockouts.map((l) => l.lock_id)).size;
+    const parts = [];
+    if (card.state === "lost") {
+      if (card.expires_at <= Date.now() / 1000) parts.push("Expired, so it opens nothing now");
+      else if (!total) parts.push("No doors to lock it out of");
+      else parts.push(`Locked out of ${done.size} of ${wbPlural(total, "door")}`);
+    } else if (lockouts.length) {
+      parts.push(`Cancelled at ${done.size} of ${wbPlural(total, "door")}`);
+    }
+    if (running) parts.push("remote lock-out running");
+    if (failed) parts.push(`${failed} remote failed`);
+    return parts.join(", ");
+  }
+
+  function kcCardItem(card) {
+    const kc = wb.kc;
+    const key = `c${card.id}`;
+    const open = kc.open.has(key);
+    const progress = kcLockoutText(card);
+    const tone = card.state === "active" ? "ok" : card.state === "expired" ? "" : "alert";
+    const sub = [`Card ${card.card_number}`, card.department, card.holder_archived ? "Archived" : null]
+      .filter(Boolean).join(" · ");
+    const row = h("button", { type: "button", class: "wb-log-row", "aria-expanded": String(open), "data-card": String(card.id),
+      onclick: () => {
+        if (open) kc.open.delete(key);
+        else kc.open.add(key);
+        kcDrawCards();
+      } },
+    h("span", { class: "wb-log-main" }, h("span", { class: "wb-log-name" }, card.holder), h("small", null, sub)),
+    h("span", { class: "wb-log-side" }, h("span", { class: `wb-badge ${tone}`.trim() }, WB_STATE_WORDS[card.state] || card.state),
+      card.made_at ? h("span", null, wbDayName(card.made_at)) : null));
+    if (!open) return h("div", { class: "wb-log-item" }, row);
+    const stateBy = card.state_by && (card.state === "revoked" || card.state === "lost")
+      ? `${card.state_by}${card.state_at ? `, ${wbWhen(card.state_at)}` : ""}` : null;
+    const actions = [];
+    if (card.state === "active") {
+      actions.push(h("button", { type: "button", class: "btn", onclick: (ev) => kcRevoke(card, ev.currentTarget) },
+        "Revoke (card in hand)"),
+      h("button", { type: "button", class: "btn wb-stop", onclick: (ev) => kcReportLost(card, ev.currentTarget) },
+        "Report lost"));
+    } else if (card.state === "lost" || card.lockouts?.length) {
+      actions.push(h("button", { type: "button", class: card.state === "lost" ? "btn primary" : "btn",
+        onclick: () => wbOpenKeyCard(card.id) }, card.state === "lost" ? "Lock it out…" : "Doors"));
+    }
+    return h("div", { class: "wb-log-item open" }, row, h("div", { class: "wb-log-detail" },
+      wbRows([
+        ["Card", card.card_number],
+        ["Card says", card.name && card.name !== card.holder ? card.name : null],
+        ["Opens", card.summary || null],
+        ["Deadbolted doors", card.allow_lockout ? "Opens them" : null],
+        ["Works until", card.expires_label || null],
+        ["Made by", `${card.made_by}${KC_SOURCE[card.source] ? ` (${KC_SOURCE[card.source]})` : ""}`],
+        ["Made", card.made_at ? wbWhen(card.made_at) : null],
+        ["Replaces lost card", card.cancelled_card || null],
+        ["Last used", wbUsed(card), wbUsedAlert(card)],
+        [card.state === "lost" ? "Reported lost by" : "Revoked by", stateBy, card.state === "lost"],
+        ["Lock-out", progress || null, card.state === "lost"],
+      ], "wb-rows"),
+      actions.length ? h("div", { class: "wb-log-actions" }, actions) : null));
+  }
+
+  // A card job from Staff cards (revoke, lost card notice, replacement): then back to `back`.
+  async function kcStartJob(path, question, button, back) {
+    const state = wb;
+    if (!state || state.acting) return;
+    if (question && !window.confirm(question)) return;
+    state.acting = true;
+    button?.classList.add("working");
+    button?.setAttribute("aria-busy", "true");
+    const res = await api("POST", path);
+    if (wb !== state) return;
+    state.acting = false;
+    button?.classList.remove("working");
+    button?.removeAttribute("aria-busy");
+    if (res.status === 200 && res.data.job) {
+      state.back = back;
+      return wbShowJob(res.data.job);
+    }
+    if (wbAuthError(res)) return;
+    toast(res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection, then try again.`
+      : res.data.error || "That didn't work. Try again.", true);
+    if (res.status === 409 && state.screen === "keycards" && state.kc?.tab === "cards") kcLoadCards(false);
+    if (res.status === 409 && state.screen === "keycard") kcRefreshCard();
+  }
+
+  function kcRevoke(card, button) {
+    return kcStartJob(`/api/wristbands/keycards/${card.id}/revoke`,
+      `Revoke card ${card.card_number} (${card.holder})?\n\nYou need the card itself: put it on the encoder next and ` +
+      "it's cleared, so it opens nothing (it can be given out again). If you don't have it, use Report lost.",
+      button, kcBack("cards"));
+  }
+
+  async function kcReportLost(card, button) {
+    const state = wb;
+    if (!state || state.acting) return;
+    if (!window.confirm(`Report card ${card.card_number} (${card.holder}) lost?\n\nA lost card keeps opening its ` +
+      `doors until it expires (${card.expires_label}) unless it's locked out of each one. Next, choose how.`)) return;
+    state.acting = true;
+    button?.classList.add("working");
+    const res = await api("POST", `/api/wristbands/keycards/${card.id}/lost`);
+    if (wb !== state) return;
+    state.acting = false;
+    button?.classList.remove("working");
+    if (res.status === 200 && res.data.card) return wbOpenKeyCard(res.data.card.id);
+    if (wbAuthError(res)) return;
+    toast(res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection, then try again.`
+      : res.data.error || "That didn't work. Try again.", true);
+    if (state.screen === "keycards") kcLoadCards(false);
+  }
+
+  // ---- one key card: lock a lost card out of its doors (or see a replaced card's doors)
+
+  async function wbOpenKeyCard(id) {
+    wbEnter("keycard");
+    const head = wbSubHead("Key card", "Staff cards");
+    const c = wb.card = { id, card: null, remote: wb.kc?.remote || null, timer: null,
+      title: head.querySelector("h1"), body: h("div", { class: "kc-card" }) };
+    wb.back = kcBack("cards");
+    wbShow("keycard", head, c.body);
+    fill(c.body, wbSpinner());
+    await kcRefreshCard();
+  }
+
+  async function kcRefreshCard(card = null) {
+    const state = wb;
+    const c = state?.card;
+    if (!c) return;
+    clearTimeout(c.timer);
+    if (!card) {
+      const res = await api("GET", `/api/wristbands/keycards/${c.id}`);
+      if (wb !== state || state.card !== c) return;
+      if (res.status === 200) {
+        card = res.data.card;
+        c.remote = res.data.remote || c.remote;
+      } else if (wbAuthError(res)) {
+        return;
+      } else if (res.status === 403 && res.data.key_cards !== false) {
+        return wbNoAccess(res.data.error);
+      } else if (!c.card) {
+        return fill(c.body, wbNote("error", res.status === 0
+          ? `Can't reach ${portalName()}. Check this ${word()}'s connection.`
+          : res.data.error || "That key card couldn't be loaded."));
+      }
+    }
+    if (card) c.card = card;
+    if (!c.card) return;
+    kcDrawCard();
+    const running = c.card.remote_running || c.card.lockouts?.some((l) => l.method === "remote" && l.status === "pending");
+    if (running) c.timer = setTimeout(() => kcRefreshCard(), KC_POLL_MS);
+  }
+
+  function kcDrawCard() {
+    const c = wb.card;
+    const card = c.card;
+    const lost = card.state === "lost";
+    const expired = card.expires_at <= Date.now() / 1000;
+    setText(c.title, `${lost ? "Lost card" : "Card"} ${card.card_number}`);
+    const lockouts = card.lockouts || [];
+    const byDoor = new Map((card.doors || []).map((d) => [d.id, { door: d, rows: [] }]));
+    for (const l of lockouts) {
+      if (!byDoor.has(l.lock_id)) byDoor.set(l.lock_id, { door: { id: l.lock_id, name: l.door, has_gateway: false }, rows: [] });
+      byDoor.get(l.lock_id).rows.push(l);
+    }
+    const has = (method) => lockouts.some((l) => l.method === method);
+    const tick = (l) => {
+      const box = h("input", { type: "checkbox", checked: l.status === "done" });
+      box.addEventListener("change", () => kcTick(l, box));
+      return h("label", { class: "wb-check kc-tick" }, box,
+        h("span", { class: "wb-check-text" }, l.method === "notice" ? "Notice tapped here" : "Replacement tapped here"));
+    };
+    const doorRows = [...byDoor.values()].map(({ door, rows }) => {
+      const safe = rows.some((l) => l.status === "done");
+      const remote = rows.find((l) => l.method === "remote");
+      return h("div", { class: `kc-door ${safe ? "safe" : ""}`.trim() },
+        h("div", { class: "kc-door-head" },
+          h("span", { class: "kc-door-name" }, door.name, door.has_gateway ? h("small", null, " · gateway") : null),
+          h("span", { class: safe ? "wb-badge ok" : lost && !expired ? "wb-badge alert" : "wb-badge" },
+            safe ? "Locked out" : lost && !expired ? "Still opens it" : "—")),
+        safe ? h("small", { class: "muted" },
+          `By ${rows.filter((l) => l.status === "done").map((l) => KC_LOCKOUT_WORDS[l.method]).join(", ")}`) : null,
+        remote && remote.status !== "done"
+          ? h("small", { class: remote.status === "failed" ? "kc-alert" : "muted" },
+            `Remote lock-out: ${remote.detail || remote.status}`) : null,
+        rows.filter((l) => l.method !== "remote").map(tick));
+    });
+    const gateways = (card.doors || []).filter((d) => d.has_gateway &&
+      !lockouts.some((l) => l.lock_id === d.id && l.method === "remote" && l.status === "done"));
+    const remote = c.remote || { ready: false, why: "Remote lock-out isn't ready." };
+    const running = card.remote_running || lockouts.some((l) => l.method === "remote" && l.status === "pending");
+    const intro = !lost ? (card.state === "revoked" && has("replacement")
+      ? "This card was replaced. Each door stops accepting it once the replacement card is tapped there: tick " +
+        "the doors off as that happens."
+      : `This card is ${(WB_STATE_WORDS[card.state] || card.state).toLowerCase()}.`)
+      : expired ? "This card has expired, so it opens nothing now. There's nothing more to do."
+      : `Reported lost${card.state_by ? ` by ${card.state_by}` : ""}. Until it expires (${card.expires_label}) it ` +
+        "still opens the doors below. Lock it out of each one in any of these ways; a door is safe once one of " +
+        "them is done there.";
+    const method = (title, text, ...actions) => h("section", { class: "group kc-method" }, h("h2", null, title),
+      h("div", { class: "kc-method-body" }, ...text.map((t) => (typeof t === "string" ? h("p", { class: "muted" }, t) : t)),
+        h("div", { class: "wb-log-actions" }, actions)));
+    const back = { label: lost ? "Lost card" : "Key card", go: () => wbOpenKeyCard(card.id) };
+    fill(c.body,
+      h("section", { class: "group" }, h("h2", null, card.holder),
+        wbRows([["Opens", card.summary || null], ["Works until", card.expires_label || null],
+          ["Cancels card", card.cancelled_card || null]], "readings wb-rows kc-card-rows")),
+      wbNote(lost && !expired ? "error" : "", intro),
+      byDoor.size ? h("section", { class: "group" }, h("h2", null, "Doors"), h("div", { class: "kc-doors" }, doorRows))
+        : h("p", { class: "muted wb-empty" }, "None of the doors this card was made for are in TT Hotel's door list now."),
+      lost && !expired ? [
+        method("1. Lost card notice",
+          ["Write a notice onto a spare card (a blank card, or a hotel card nobody uses). Tap it on each door " +
+            "above once, then tick the door off. From then on that door refuses the lost card."],
+          h("button", { type: "button", class: "btn", onclick: (ev) => kcStartJob(`/api/wristbands/keycards/${card.id}/notice`,
+            null, ev.currentTarget, back) }, has("notice") ? "Write another notice card" : "Write a notice card")),
+        method("2. Replacement card",
+          [card.holder_archived ? `${card.holder} is archived, so no new card is made for them. Use a notice card ` +
+            "(or remote lock-out) instead."
+            : `Make ${card.holder} a new key card that also cancels the lost one. The first time it's tapped on a ` +
+            "door, that door refuses the lost card. Tick each door off once it's been tapped. It opens what their " +
+            "departments' key cards open, or what the lost card opened."],
+          h("button", { type: "button", class: "btn", disabled: !!card.holder_archived,
+            onclick: (ev) => kcStartJob(`/api/wristbands/keycards/${card.id}/replace`, null, ev.currentTarget, back) },
+          "Make a replacement card")),
+        method("3. Remote lock-out (experimental)",
+          ["For doors with a gateway: TT Hotel tells the door to refuse this card number, without anyone walking " +
+            "there.",
+          h("p", { class: "kc-alert" }, "Permanent: the card number is retired on those doors for good. That card " +
+            "can never open them again, even if it's found, cleared and made again."),
+          !remote.ready ? h("p", { class: "muted" }, remote.why || "Remote lock-out isn't ready.") : null],
+          h("button", { type: "button", class: "btn wb-stop", disabled: !remote.ready || running || !gateways.length,
+            onclick: (ev) => kcRemote(card, gateways, ev.currentTarget) },
+          running ? "Remote lock-out running…"
+            : gateways.length ? `Lock out of ${wbPlural(gateways.length, "gateway door")} remotely`
+            : (card.doors || []).some((d) => d.has_gateway) ? "No gateway doors left" : "None of its doors has a gateway")),
+      ] : null);
+  }
+
+  async function kcTick(l, box) {
+    const state = wb;
+    const c = state.card;
+    box.disabled = true;
+    const res = await api("PATCH", `/api/wristbands/keycards/${c.id}/lockouts/${l.lock_id}`,
+      { method: l.method, done: box.checked });
+    if (wb !== state || state.card !== c) return;
+    box.disabled = false;
+    if (res.status === 200 && res.data.card) return kcRefreshCard(res.data.card);
+    if (wbAuthError(res)) return;
+    box.checked = !box.checked;
+    toast(res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection, then try again.`
+      : res.data.error || "That didn't work. Try again.", true);
+  }
+
+  async function kcRemote(card, gateways, button) {
+    const state = wb;
+    if (!state || state.acting) return;
+    if (!window.confirm(`Lock card ${card.card_number} out of ${wbPlural(gateways.length, "door")} through TT Hotel?\n\n` +
+      "This is experimental and permanent: the number is retired on those doors for good.")) return;
+    state.acting = true;
+    button?.classList.add("working");
+    const res = await api("POST", `/api/wristbands/keycards/${card.id}/lockout`);
+    if (wb !== state) return;
+    state.acting = false;
+    button?.classList.remove("working");
+    if (res.status === 200 && res.data.card) {
+      toast("Remote lock-out started. Each door shows how it went.");
+      return kcRefreshCard(res.data.card);
+    }
+    if (wbAuthError(res)) return;
+    toast(res.status === 0 ? `Can't reach ${portalName()}. Check this ${word()}'s connection, then try again.`
+      : res.data.error || "That didn't work. Try again.", true);
   }
 
   // ---- small pieces
