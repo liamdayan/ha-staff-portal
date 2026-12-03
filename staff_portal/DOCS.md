@@ -1185,7 +1185,10 @@ the plain staff card form). It has two tabs:
   opens and for how long, from their departments' key cards, the same as **Make key card** on
   the Staff tab. Search by name or department. Tap someone to see the details, then **Make key
   card**. Someone who already has one gets **Replace their card** (the old one is revoked and the
-  new one cancels it at each door) or **Add another card**, and **See their cards**. People none
+  new one cancels it at each door) or **Add another card**, and **See their cards**.
+  **Temporary card (24 hours)** is next to them, for someone who forgot their card but didn't lose
+  it: the same doors, for 24 hours from when it's made. Their own card keeps working, and the
+  temporary one is listed as **Temporary:** in the Key cards list. People none
   of whose departments has a key card are listed underneath with the reason. **Make a custom
   staff card instead** opens the usual staff card form, for people who may make staff cards.
 - **Key cards:** the [Key cards list](#the-key-cards-list), with the same filters and search.

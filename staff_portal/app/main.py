@@ -1826,6 +1826,7 @@ def key_card_offer(member: dict, ordered: list[dict], names: dict[int, str], now
             plan = key_card_plan(member["name"], template["access"], template["days"], now,
                                  zone, doors, settings)
             card = {"summary": plan.summary, "expires_label": plan.expires_label,
+                    "temporary_label": wristbands.format_expiry(temp_key_card_end(now), now, zone),
                     "days": template["days"], "lockout": bool(template["lockout"]),
                     "departments": [d["name"] for d in template["departments"]]}
         except PlanError as err:
@@ -1852,7 +1853,8 @@ async def api_key_card_people(request: web.Request):
 
 
 async def api_make_key_card(request: web.Request):
-    """Make key card, from Staff cards: {"staff_id", "mode"} (mode as make_key_card's)."""
+    """Make key card, from Staff cards: {"staff_id", "mode", "temporary"} (as make_key_card's;
+    "temporary": true for a 24-hour card)."""
     device, member, perms = await key_card_caller(request, change=True)
     data = await read_json(request)
     try:
@@ -1861,9 +1863,12 @@ async def api_make_key_card(request: web.Request):
         holder = None
     if not holder:
         raise json_error(web.HTTPNotFound, "That person wasn't found.")
-    response = await make_key_card(holder, data.get("mode"), staff_desk(request, device, member))
+    temporary = data.get("temporary") is True
+    response = await make_key_card(holder, data.get("mode"), staff_desk(request, device, member),
+                                   temporary)
     if response.status == 200 and db.settings().get("ha_logbook") == "1":
-        background(ha.logbook("Wristbands", f"Made a key card for {holder['name']} by "
+        noun = "a temporary key card" if temporary else "a key card"
+        background(ha.logbook("Wristbands", f"Made {noun} for {holder['name']} by "
                                             f"{member['name']} ({device['name']}) via Staff Portal"),
                    "write logbook entry")
     return response
@@ -7327,11 +7332,21 @@ def access_from_records(records: list) -> list[dict]:
     return access
 
 
-async def make_key_card(member: dict, mode, desk: CardDesk) -> web.Response:
+TEMP_KEY_CARD_SECONDS = 24 * 3600   # a temporary key card (staff app): someone forgot theirs
+
+
+def temp_key_card_end(now: float) -> int:
+    """When a temporary key card made now stops working: 24 hours from now, to the minute."""
+    return int(now // 60 * 60 + TEMP_KEY_CARD_SECONDS)
+
+
+async def make_key_card(member: dict, mode, desk: CardDesk, temporary: bool = False) -> web.Response:
     """Make key card (the Staff tab, or Staff cards in the staff app): a staff card for this
     person opening everything their departments' key card templates open together
     (key_card_template). mode: "replace" (their current card is revoked, and the new one
-    carries its cancellation) or "add"; asked for when they already have an active key card."""
+    carries its cancellation) or "add"; asked for when they already have an active key card.
+    temporary: the same doors for 24 hours (TEMP_KEY_CARD_SECONDS), for someone who forgot
+    their card but didn't lose it: added beside their card, which keeps working."""
     if db.settings().get("wristbands_enabled") != "1":
         return bad_request(wristbands.TURNED_OFF)
     if member["status"] == "archived":
@@ -7352,13 +7367,19 @@ async def make_key_card(member: dict, mode, desk: CardDesk) -> web.Response:
                   else f"Key card ({', '.join(d['name'] for d in depts)})")
     current = db.key_cards("active", holder_staff_id=member["id"], limit=10)
     zone = await wristband_zone()
-    if current and mode not in ("replace", "add"):
+    if current and mode not in ("replace", "add") and not temporary:
         return bad_request(f"{member['name']} already has a key card. Replace it, or add "
                            "another card?", 409, needs_choice=True,
                            current=[key_card_view(c, zone) for c in current])
-    old = current[0] if current and mode == "replace" else None
-    plan, zone = await dashboard_plan(member["name"], template["access"], template["days"],
+    old = current[0] if current and mode == "replace" and not temporary else None
+    plan, zone = await dashboard_plan(member["name"], template["access"],
+                                      1 if temporary else template["days"],
                                       template["lockout"], from_where)
+    if temporary:
+        now = time.time()
+        ends = temp_key_card_end(now)
+        plan = dataclasses.replace(plan, expires_at=ends, summary=f"Temporary: {plan.summary}",
+                                   expires_label=wristbands.format_expiry(ends, now, zone))
     if (db.staff(member["id"]) or {"status": "archived"})["status"] == "archived":
         # Archived while the card was being planned (nothing is awaited from here on).
         return bad_request(ARCHIVED_HOLDER.format(name=member["name"]), 409)
@@ -7370,7 +7391,7 @@ async def make_key_card(member: dict, mode, desk: CardDesk) -> web.Response:
         holder_staff_id=member["id"], department_id=dept["id"],
         target_card_id=old and old["id"], target_card=old and old["card_number"],
         cancel_until=old and old["expires_at"])
-    desk.log(f"Made a key card for {member['name']}",
+    desk.log(f"Made a {'temporary ' if temporary else ''}key card for {member['name']}",
              detail=f"{plan.summary} · until {plan.expires_label}"
                     + (f" · from {', '.join(d['name'] for d in depts)}" if len(depts) > 1 else "")
                     + (f" · replaces card {old['card_number']}" if old else ""))

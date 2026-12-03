@@ -1106,6 +1106,23 @@ def test_key_cards_from_the_staff_app(tmp_path):
                 assert (await p.call("POST", "/api/wristbands/keycards/make", dee,
                                      {"staff_id": 99999}))[0] == 404
 
+                # Forgot theirs (not lost): a temporary card for 24 hours, beside their own.
+                assert people[p.cy]["card"]["temporary_label"]
+                started = time.time()
+                status, reply = await p.call("POST", "/api/wristbands/keycards/make", dee,
+                                             {"staff_id": p.cy, "temporary": True})
+                assert status == 200, reply
+                job, temp = await run_card_job(p, sim, reply["job"]["id"])
+                record = p.db.wb_job(job["id"])
+                assert started - 60 + 86400 <= record["expires_at"] <= started + 86400 + 1
+                assert record["summary"].startswith("Temporary: ") and record["target_card_id"] is None
+                assert sorted(r["level"] for r in record["records"]) == ["door", "floor"]
+                assert p.db.key_card(card_id(p, number))["state"] == "active"
+                assert ("Dee on Front Desk PC", "Made a temporary key card for Cy", True) in p.activity()
+                assert p.db.key_card(card_id(p, temp))["expires_at"] == record["expires_at"]
+                assert {r["endDate"] for r in sim.cards[temp]["records"]} == {record["expires_at"]}
+                p.db.set_card_state(card_id(p, temp), "revoked", "test")   # out of the way below
+
                 # The Key cards list, as the Staff tab's.
                 status, listing = await p.call("GET", "/api/wristbands/keycards?state=active", dee)
                 assert status == 200

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.39
+
+**Temporary key cards (staff app)**
+- In **Staff cards**, **Make a key card**, each person now also has **Temporary card (24 hours)**,
+  for someone who forgot their card but didn't lose it.
+- It opens the same doors as their key card, for 24 hours from when it's made.
+- Their own card keeps working: nothing is replaced or revoked.
+- It shows as **Temporary:** in the Key cards list and Activity.
+
 ## 0.12.38
 
 **Make and manage key cards from the staff app**

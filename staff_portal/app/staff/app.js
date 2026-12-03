@@ -4778,6 +4778,8 @@
     if (!open) return h("div", { class: "wb-log-item" }, row);
     const button = (label, cls, mode) => h("button", { type: "button", class: cls,
       onclick: (ev) => kcMake(p, mode, ev.currentTarget) }, label);
+    // For someone who forgot their card (not lost): the same doors for 24 hours.
+    const temporary = button("Temporary card (24 hours)", "btn", "temporary");
     return h("div", { class: "wb-log-item open" }, row, h("div", { class: "wb-log-detail" },
       wbRows([
         ["Departments", p.departments.join(", ") || "None"],
@@ -4789,15 +4791,19 @@
         ["Why not", card ? null : p.why, true],
       ], "wb-rows"),
       card ? h("div", { class: "wb-log-actions" }, p.key_cards
-        ? [button("Replace their card", "btn primary", "replace"), button("Add another card", "btn", "add"),
+        ? [button("Replace their card", "btn primary", "replace"), temporary, button("Add another card", "btn", "add"),
           h("button", { type: "button", class: "btn", onclick: () => kcShowCardsFor(p) }, "See their cards")]
-        : button("Make key card", "btn primary", null)) : null));
+        : [button("Make key card", "btn primary", null), temporary]) : null));
   }
 
   async function kcMake(p, mode, button) {
     const state = wb;
     if (!state || state.acting) return;
-    const question = mode === "replace"
+    const question = mode === "temporary"
+      ? `Make ${p.name} a temporary key card?\n\nIt opens ${p.card.summary} for 24 hours, until ` +
+        `${p.card.temporary_label || "this time tomorrow"}. For a card they forgot: ${p.key_cards ? "their own card keeps " +
+        "working. If it's lost, use Report lost on the Key cards tab instead." : "nothing else changes."}`
+      : mode === "replace"
       ? `Replace ${p.name}'s key card?\n\nTheir current card is revoked, and the new one cancels it at each door ` +
         "the first time it's tapped there. Have a blank card (or one to reuse) ready."
       : mode === "add" ? `Make ${p.name} another key card?\n\nTheir current card keeps working too.`
@@ -4807,7 +4813,8 @@
     state.acting = true;
     button?.classList.add("working");
     button?.setAttribute("aria-busy", "true");
-    const res = await api("POST", "/api/wristbands/keycards/make", mode ? { staff_id: p.id, mode } : { staff_id: p.id });
+    const res = await api("POST", "/api/wristbands/keycards/make", mode === "temporary"
+      ? { staff_id: p.id, temporary: true } : mode ? { staff_id: p.id, mode } : { staff_id: p.id });
     if (wb !== state) return;
     state.acting = false;
     button?.classList.remove("working");
